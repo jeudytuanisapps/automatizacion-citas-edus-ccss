@@ -167,6 +167,16 @@ En Hermes eso va como cron job con `no_agent: true` y entrega por Telegram. Cada
 
 Y listo — se despierta con la cita ya sacada.
 
+### El monitor de Odontología (para decidir usted)
+
+Este repo también trae un monitor para **Odontología General** que revisa solamente en las ventanas de `05:00–07:59` y `22:00–23:59`, hora Costa Rica. La receta completa para Codex está en [`EDUS-Monitor-Runbook.md`](EDUS-Monitor-Runbook.md).
+
+Le manda por Gmail los cupos nuevos con asunto `[CITA EDUS] `, pero no reserva nada: el CAPTCHA y la confirmación final de la reserva siguen siendo suyos. Para revisar el paquete localmente:
+
+```powershell
+$env:PYTHONPATH='src'; python -m unittest discover -s tests -v
+```
+
 ### Si prefiere decidir usted
 
 También puede dejarlo en modo chismoso, que solo avise:

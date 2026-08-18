@@ -5,6 +5,16 @@ from edus_monitor.notifications import availability_email, error_email, reauth_e
 
 
 class NotificationTests(unittest.TestCase):
+    def test_all_monitor_email_subjects_have_filter_prefix(self):
+        messages = (
+            availability_email([]),
+            reauth_email(),
+            error_email("sanitized failure"),
+        )
+        for message in messages:
+            with self.subTest(subject=message.subject):
+                self.assertTrue(message.subject.startswith("[CITA EDUS] "))
+
     def test_availability_email_contains_only_allowed_slot_fields(self):
         slot = Slot("21/08/2026", "06:30 A.M.", "Consultorio 2", "Profesional A", "hash")
         message = availability_email([slot])
