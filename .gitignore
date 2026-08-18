@@ -1,4 +1,6 @@
 .env
 .edus-monitor-state.json
+.edus-monitor-state.json.lock
+.edus-monitor-state.json.lock.mutex
 *.log
 __pycache__/

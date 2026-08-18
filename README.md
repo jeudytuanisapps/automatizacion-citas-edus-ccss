@@ -174,8 +174,11 @@ Este repo también trae un monitor para **Odontología General** que revisa sola
 Le manda por Gmail los cupos nuevos con asunto `[CITA EDUS] `, pero no reserva nada. Si la sesión expira, envía un solo aviso y espera a que usted complete manualmente el login y el CAPTCHA en la pestaña visible; luego reanuda el monitoreo. La confirmación final de la reserva también sigue siendo suya. Para revisar el paquete localmente:
 
 ```powershell
+python -m pip install -e .
 $env:PYTHONPATH='src'; python -m unittest discover -s tests -v
 ```
+
+La instalación editable incluye `tzdata`, necesario para resolver `America/Costa_Rica` en una instalación nueva de Python para Windows.
 
 ### Si prefiere decidir usted
 

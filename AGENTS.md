@@ -9,12 +9,12 @@ Python code lives in `src/edus_monitor/`. `schedule.py` defines the Costa Rica m
 The project uses Python 3.11+ and has no build step. From PowerShell, run:
 
 ```powershell
+python -m pip install -e .
 $env:PYTHONPATH='src'; python -m unittest discover -s tests -v
-$env:PYTHONPATH='src'; python -m edus_monitor.cli success
 git diff --check
 ```
 
-The first command runs all tests. The second exercises a local state transition; use a disposable `EDUS_MONITOR_STATE` path when experimenting. The last command catches whitespace errors before committing.
+The install command supplies `tzdata` on fresh Windows environments. The second command runs all tests, and the last catches whitespace errors before committing. When experimenting with CLI state transitions, always set `EDUS_MONITOR_STATE` to an explicit disposable path first.
 
 ## Coding Style & Naming Conventions
 

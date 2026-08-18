@@ -10,17 +10,19 @@
 
 ## Scheduled Check
 
-1. Exit silently unless local time is inside an approved window: 05:00–07:59 or 22:00–23:59 in `America/Costa_Rica`.
-2. Set `$env:PYTHONPATH='src'` and reuse the existing Chrome EDUS tab; do not inspect browser storage.
-3. If logged out, run `python -m edus_monitor.cli auth-required`; render `reauth_email()` from `edus_monitor.notifications` and email it only to `gilbertmg@gmail.com` when the JSON `notify` value is `true`. Do not enter credentials or solve the CAPTCHA during a scheduled run; stop until the user completes the handoff below.
-4. Open the account holder appointment form and select service `27` and specialty `27055`.
-5. Read visible slot fields and compute SHA-256 fingerprints in memory. Pass only hashes to `python -m edus_monitor.cli diff <sha256> [<sha256> ...]`; do not include slot details in CLI arguments or state.
-6. If there are no unseen hashes, run `python -m edus_monitor.cli success` and stop silently.
-7. Render an availability email with `availability_email()` for unseen slots and send it only to `gilbertmg@gmail.com`.
-8. After Gmail reports success, run `python -m edus_monitor.cli mark <hashes>` and then `python -m edus_monitor.cli success`.
-9. On a sanitized failure, run `python -m edus_monitor.cli error`; render `error_email("details withheld")` and email it only to `gilbertmg@gmail.com` when its JSON `notify` value is `true`.
+1. Set `$env:PYTHONPATH='src'` and run `python -m edus_monitor.cli acquire` before any other monitor action. If its JSON `acquired` value is `false`, another heartbeat owns this state path; stop silently. If it is `true`, retain the returned opaque `token` for cleanup without copying it to logs, email, or monitor state. The lease lasts 30 minutes and an expired lease can be reclaimed after a crashed run.
+2. Treat all remaining work as a `try` block. Exit silently unless local time is inside an approved window: 05:00–07:59 or 22:00–23:59 in `America/Costa_Rica`.
+3. Immediately before browser navigation or any other potentially long or externally visible action, run `python -m edus_monitor.cli renew <token>`. Continue only when its JSON `renewed` value is `true`; otherwise stop before the action and proceed to `finally`. Renew now, then reuse the existing Chrome EDUS tab without inspecting browser storage.
+4. If logged out, renew again before the notification handoff. Then run `python -m edus_monitor.cli auth-required`; render `reauth_email()` from `edus_monitor.notifications` and, immediately before sending, renew once more. Email it only to `gilbertmg@gmail.com` when both `renewed` and the JSON `notify` value are `true`. Do not enter credentials or solve the CAPTCHA during a scheduled run; stop until the user completes the handoff below.
+5. Renew before navigating to the account holder appointment form. If still owned, open it and select service `27` and specialty `27055`.
+6. Read the visible slot fields, then renew before any state transition. If renewal fails, stop. If the table contains zero slots, run `python -m edus_monitor.cli success` and stop silently without invoking `diff`.
+7. For every visible slot, call `slot_fingerprint(date, time, clinic, professional)` from `edus_monitor.model` in Python memory. This helper is mandatory: do not improvise hashes. It applies Unicode NFKC normalization, collapses whitespace, case-folds text, frames the four fields unambiguously, and returns SHA-256. Do not put slot details in CLI arguments, files, or logs.
+8. Pass only the resulting hashes to `python -m edus_monitor.cli diff <sha256> [<sha256> ...]`. If there are no unseen hashes, run `python -m edus_monitor.cli success` and stop silently.
+9. Render an availability email with `availability_email()` for unseen slots. Immediately before sending, renew the lease; if renewal fails, stop without sending. Send only to `gilbertmg@gmail.com`. After Gmail reports success, renew again before running `python -m edus_monitor.cli mark <hashes>` and `python -m edus_monitor.cli success`; stop without mutating state if renewal fails.
+10. On a sanitized failure, renew before running `python -m edus_monitor.cli error`; stop without mutating state if renewal fails. Render `error_email("details withheld")` and, immediately before sending, renew again. Email it only to `gilbertmg@gmail.com` when both `renewed` and the JSON `notify` value are `true`.
+11. In the `finally` path for every success, failure, and early stop after acquisition, run `python -m edus_monitor.cli release <token>`. Only the matching token releases the lock. Never expose the token in status text.
 
-The CLI uses `$env:EDUS_MONITOR_STATE` when set, otherwise it stores hash-only state in `.edus-monitor-state.json`. Set that variable to a local, ignored path before the first scheduled check when a different state location is needed.
+The CLI uses `$env:EDUS_MONITOR_STATE` when set, otherwise it stores hash-only state in `.edus-monitor-state.json`. The renewable single-flight lease and its advisory mutex are adjacent to that state path, so separate state paths have separate owners. Lease files contain only an opaque token and expiry timestamp. Set the variable to a local, ignored path before the first scheduled check when a different state location is needed.
 
 Every monitor email subject begins with `[CITA EDUS] `. For the one configuration test, use `[CITA EDUS] PRUEBA — Monitor EDUS Odontología` and state that no appointment was reserved.
 

@@ -31,6 +31,26 @@ class CliTests(unittest.TestCase):
         _, second = self.call("diff", FINGERPRINT_A, FINGERPRINT_B)
         self.assertEqual(second, {"unseen": [FINGERPRINT_B]})
 
+    def test_diff_accepts_an_empty_slot_set(self):
+        self.assertEqual(self.call("diff")[1], {"unseen": []})
+
+    def test_lock_allows_only_one_owner_and_requires_matching_token(self):
+        first = self.call("acquire")[1]
+        self.assertTrue(first["acquired"])
+        token = first["token"]
+
+        self.assertEqual(self.call("acquire")[1], {"acquired": False})
+        self.assertEqual(self.call("release", "wrong-token")[1], {"released": False})
+        self.assertEqual(self.call("acquire")[1], {"acquired": False})
+        self.assertEqual(self.call("release", token)[1], {"released": True})
+        self.assertTrue(self.call("acquire")[1]["acquired"])
+
+    def test_lock_renewal_reports_ownership(self):
+        token = self.call("acquire")[1]["token"]
+
+        self.assertEqual(self.call("renew", "wrong-token")[1], {"renewed": False})
+        self.assertEqual(self.call("renew", token)[1], {"renewed": True})
+
     def test_auth_required_notifies_once(self):
         self.assertTrue(self.call("auth-required")[1]["notify"])
         self.assertFalse(self.call("auth-required")[1]["notify"])

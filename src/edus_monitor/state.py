@@ -1,7 +1,15 @@
+from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+import hmac
 import json
+import math
+import os
 from pathlib import Path
+import secrets
 import string
+import tempfile
+import time
 
 
 def _validate_fingerprints(fingerprints) -> None:
@@ -12,6 +20,51 @@ def _validate_fingerprints(fingerprints) -> None:
             or any(character not in string.hexdigits for character in fingerprint)
         ):
             raise ValueError("fingerprints must be 64-character hexadecimal SHA-256 digests")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        text=True,
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
+            temporary_file.write(text)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _advisory_mutex(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as mutex_file:
+        mutex_file.seek(0, os.SEEK_END)
+        if mutex_file.tell() == 0:
+            mutex_file.write(b"\0")
+            mutex_file.flush()
+        mutex_file.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(mutex_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                mutex_file.seek(0)
+                msvcrt.locking(mutex_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(mutex_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(mutex_file.fileno(), fcntl.LOCK_UN)
 
 
 @dataclass
@@ -82,7 +135,81 @@ class StateStore:
             "auth_notice_sent": state.auth_notice_sent,
             "consecutive_errors": state.consecutive_errors,
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(self.path)
+        _atomic_write_text(self.path, json.dumps(payload, indent=2) + "\n")
+
+
+class StateLock:
+    def __init__(
+        self,
+        state_path: Path,
+        *,
+        clock: Callable[[], float] = time.time,
+        lease_seconds: float = 30 * 60,
+    ):
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+        self.path = state_path.with_name(state_path.name + ".lock")
+        self.mutex_path = self.path.with_name(self.path.name + ".mutex")
+        self.clock = clock
+        self.lease_seconds = lease_seconds
+
+    def _load_lease(self) -> tuple[str, float] | None:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        token = data.get("token")
+        expires_at = data.get("expires_at")
+        if (
+            not isinstance(token, str)
+            or not token.isascii()
+            or not isinstance(expires_at, (int, float))
+            or isinstance(expires_at, bool)
+            or not math.isfinite(expires_at)
+        ):
+            return None
+        return token, float(expires_at)
+
+    def _save_lease(self, token: str, expires_at: float) -> None:
+        payload = {"token": token, "expires_at": expires_at}
+        _atomic_write_text(
+            self.path,
+            json.dumps(payload, separators=(",", ":")) + "\n",
+        )
+
+    @staticmethod
+    def _token_matches(owner: str, candidate: str) -> bool:
+        return candidate.isascii() and hmac.compare_digest(owner, candidate)
+
+    def acquire(self) -> str | None:
+        with _advisory_mutex(self.mutex_path):
+            now = float(self.clock())
+            lease = self._load_lease()
+            if lease is not None and lease[1] > now:
+                return None
+            token = secrets.token_hex(32)
+            self._save_lease(token, now + self.lease_seconds)
+            return token
+
+    def renew(self, token: str) -> bool:
+        with _advisory_mutex(self.mutex_path):
+            now = float(self.clock())
+            lease = self._load_lease()
+            if (
+                lease is None
+                or lease[1] <= now
+                or not self._token_matches(lease[0], token)
+            ):
+                return False
+            self._save_lease(token, now + self.lease_seconds)
+            return True
+
+    def release(self, token: str) -> bool:
+        with _advisory_mutex(self.mutex_path):
+            lease = self._load_lease()
+            if lease is None or not self._token_matches(lease[0], token):
+                return False
+            self.path.unlink(missing_ok=True)
+            return True

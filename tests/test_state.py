@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from edus_monitor.state import MonitorState, StateStore
+from edus_monitor.state import MonitorState, StateLock, StateStore
 
 
 FINGERPRINT_OLD = hashlib.sha256(b"old").hexdigest()
@@ -29,6 +29,17 @@ class StateStoreTests(unittest.TestCase):
         self.store.save(state)
         payload = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(set(payload), {"notified", "auth_notice_sent", "consecutive_errors"})
+
+    def test_save_does_not_reuse_another_writers_temporary_path(self):
+        shared_temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+        shared_temporary.write_text("owned by another writer", encoding="utf-8")
+
+        self.store.save(MonitorState(notified={FINGERPRINT_ABC}))
+
+        self.assertEqual(
+            shared_temporary.read_text(encoding="utf-8"),
+            "owned by another writer",
+        )
 
     def test_deduplicates_and_marks_fingerprints(self):
         state = MonitorState(notified={FINGERPRINT_OLD})
@@ -78,3 +89,52 @@ class StateStoreTests(unittest.TestCase):
         self.assertFalse(state.record_error())
         state.record_success()
         self.assertEqual(state.consecutive_errors, 0)
+
+
+class StateLockTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.state_path = Path(self.temp_dir.name) / "state.json"
+        self.now = 1_000.0
+        self.lock = StateLock(
+            self.state_path,
+            clock=lambda: self.now,
+            lease_seconds=1_800,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_expired_lease_is_reclaimed_after_owner_crash(self):
+        abandoned_token = self.lock.acquire()
+
+        self.now = 2_801.0
+        replacement_token = self.lock.acquire()
+
+        self.assertIsNotNone(replacement_token)
+        self.assertNotEqual(replacement_token, abandoned_token)
+        self.assertFalse(self.lock.release(abandoned_token))
+        self.assertTrue(self.lock.release(replacement_token))
+
+    def test_renew_extends_only_the_current_unexpired_lease(self):
+        token = self.lock.acquire()
+        self.now = 2_500.0
+
+        self.assertFalse(self.lock.renew("wrong-token"))
+        self.assertTrue(self.lock.renew(token))
+        self.now = 4_000.0
+        self.assertIsNone(self.lock.acquire())
+        self.now = 4_301.0
+        self.assertIsNotNone(self.lock.acquire())
+
+    def test_lease_updates_do_not_reuse_a_shared_temporary_path(self):
+        shared_temporary = self.lock.path.with_suffix(self.lock.path.suffix + ".tmp")
+        shared_temporary.write_text("owned by another writer", encoding="utf-8")
+
+        token = self.lock.acquire()
+        self.assertTrue(self.lock.renew(token))
+
+        self.assertEqual(
+            shared_temporary.read_text(encoding="utf-8"),
+            "owned by another writer",
+        )
