@@ -43,6 +43,13 @@ class StateStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             state.mark_notified(["not-a-fingerprint"])
 
+    def test_save_rejects_post_construction_invalid_fingerprint(self):
+        state = MonitorState()
+        state.notified.add("patient-identifier")
+        with self.assertRaises(ValueError):
+            self.store.save(state)
+        self.assertFalse(self.path.exists())
+
     def test_load_recovers_from_malformed_state(self):
         malformed_payloads = (
             "not json",

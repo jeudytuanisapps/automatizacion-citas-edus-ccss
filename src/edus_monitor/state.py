@@ -76,6 +76,7 @@ class StateStore:
             return MonitorState()
 
     def save(self, state: MonitorState) -> None:
+        _validate_fingerprints(state.notified)
         payload = {
             "notified": sorted(state.notified),
             "auth_notice_sent": state.auth_notice_sent,
