@@ -1,6 +1,17 @@
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import string
+
+
+def _validate_fingerprints(fingerprints) -> None:
+    for fingerprint in fingerprints:
+        if (
+            not isinstance(fingerprint, str)
+            or len(fingerprint) != 64
+            or any(character not in string.hexdigits for character in fingerprint)
+        ):
+            raise ValueError("fingerprints must be 64-character hexadecimal SHA-256 digests")
 
 
 @dataclass
@@ -9,10 +20,15 @@ class MonitorState:
     auth_notice_sent: bool = False
     consecutive_errors: int = 0
 
+    def __post_init__(self) -> None:
+        _validate_fingerprints(self.notified)
+
     def unseen(self, fingerprints: list[str]) -> list[str]:
+        _validate_fingerprints(fingerprints)
         return [value for value in fingerprints if value not in self.notified]
 
     def mark_notified(self, fingerprints: list[str]) -> None:
+        _validate_fingerprints(fingerprints)
         self.notified.update(fingerprints)
 
     def mark_auth_required(self) -> bool:
@@ -36,12 +52,28 @@ class StateStore:
     def load(self) -> MonitorState:
         if not self.path.exists():
             return MonitorState()
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        return MonitorState(
-            notified=set(data.get("notified", [])),
-            auth_notice_sent=bool(data.get("auth_notice_sent", False)),
-            consecutive_errors=int(data.get("consecutive_errors", 0)),
-        )
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return MonitorState()
+            notified = data.get("notified", [])
+            auth_notice_sent = data.get("auth_notice_sent", False)
+            consecutive_errors = data.get("consecutive_errors", 0)
+            if (
+                not isinstance(notified, list)
+                or not isinstance(auth_notice_sent, bool)
+                or not isinstance(consecutive_errors, int)
+                or isinstance(consecutive_errors, bool)
+                or consecutive_errors < 0
+            ):
+                return MonitorState()
+            return MonitorState(
+                notified=set(notified),
+                auth_notice_sent=auth_notice_sent,
+                consecutive_errors=consecutive_errors,
+            )
+        except (OSError, UnicodeError, TypeError, ValueError, json.JSONDecodeError):
+            return MonitorState()
 
     def save(self, state: MonitorState) -> None:
         payload = {
