@@ -1,0 +1,4 @@
+.env
+.edus-monitor-state.json
+*.log
+__pycache__/
