@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-import re
 
 from .model import Slot
 
@@ -26,8 +25,7 @@ def reauth_email() -> Email:
 
 
 def error_email(detail: str) -> Email:
-    sanitized = re.sub(r"[\x00-\x1f\x7f]+", " ", detail).strip()[:240]
     return Email(
         "EDUS: el monitor falló tres veces",
-        f"El monitor acumuló tres errores consecutivos. Revise la tarea de Codex. Detalle: {sanitized}",
+        "El monitor acumuló tres errores consecutivos. Revise la tarea de Codex.",
     )

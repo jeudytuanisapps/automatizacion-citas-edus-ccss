@@ -22,5 +22,16 @@ class NotificationTests(unittest.TestCase):
 
     def test_error_email_sanitizes_control_characters_and_length(self):
         message = error_email("fallo\ncon\tcontroles " + "x" * 500)
-        self.assertNotIn("\n", message.body.split("Detalle: ", 1)[1])
-        self.assertLessEqual(len(message.body.split("Detalle: ", 1)[1]), 240)
+        self.assertNotIn("\n", message.subject + message.body)
+        self.assertNotIn("\t", message.subject + message.body)
+        self.assertNotIn("Detalle: ", message.body)
+
+    def test_error_email_never_exposes_sensitive_diagnostic_detail(self):
+        detail = "EDUS_CLAVE=secret; paciente 12345678; cita 21/08/2026; familiar 87654321\u2028"
+        message = error_email(detail)
+        self.assertNotIn("EDUS_CLAVE", message.subject + message.body)
+        self.assertNotIn("secret", message.subject + message.body)
+        self.assertNotIn("12345678", message.subject + message.body)
+        self.assertNotIn("21/08/2026", message.subject + message.body)
+        self.assertNotIn("87654321", message.subject + message.body)
+        self.assertNotIn("\u2028", message.subject + message.body)
