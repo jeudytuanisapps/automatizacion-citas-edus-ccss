@@ -29,6 +29,9 @@ class NotificationTests(unittest.TestCase):
         message = reauth_email()
         self.assertIn("iniciar sesión", message.body.lower())
         self.assertIn("CAPTCHA", message.body)
+        self.assertIn("manualmente", message.body.lower())
+        self.assertIn("misma tarea", message.body.lower())
+        self.assertIn("no envíe su clave", message.body.lower())
 
     def test_error_email_sanitizes_control_characters_and_length(self):
         message = error_email("fallo\ncon\tcontroles " + "x" * 500)

@@ -171,7 +171,7 @@ Y listo — se despierta con la cita ya sacada.
 
 Este repo también trae un monitor para **Odontología General** que revisa solamente en las ventanas de `05:00–07:59` y `22:00–23:59`, hora Costa Rica. La receta completa para Codex está en [`EDUS-Monitor-Runbook.md`](EDUS-Monitor-Runbook.md).
 
-Le manda por Gmail los cupos nuevos con asunto `[CITA EDUS] `, pero no reserva nada: el CAPTCHA y la confirmación final de la reserva siguen siendo suyos. Para revisar el paquete localmente:
+Le manda por Gmail los cupos nuevos con asunto `[CITA EDUS] `, pero no reserva nada. Si la sesión expira, envía un solo aviso y espera a que usted complete manualmente el login y el CAPTCHA en la pestaña visible; luego reanuda el monitoreo. La confirmación final de la reserva también sigue siendo suya. Para revisar el paquete localmente:
 
 ```powershell
 $env:PYTHONPATH='src'; python -m unittest discover -s tests -v

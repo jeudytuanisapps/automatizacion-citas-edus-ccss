@@ -20,7 +20,7 @@ def availability_email(slots: list[Slot]) -> Email:
 def reauth_email() -> Email:
     return Email(
         "[CITA EDUS] se requiere iniciar sesión",
-        "La sesión de EDUS expiró. Abra la tarea de Codex para iniciar sesión y complete el CAPTCHA para reanudar el monitor.",
+        "La sesión de EDUS expiró. Abra esta misma tarea de Codex para iniciar sesión manualmente y complete el CAPTCHA en la pestaña visible de EDUS. No envíe su clave por correo; el monitor se reanudará después del acceso.",
     )
 
 

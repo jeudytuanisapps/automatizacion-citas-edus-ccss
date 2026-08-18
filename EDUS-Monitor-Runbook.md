@@ -4,7 +4,7 @@
 
 - Read `.env` locally without printing values.
 - Use only the official EDUS URL, `https://edus.ccss.sa.cr/eduscitasweb/`, and the connected Gmail integration.
-- Never email credentials or unrelated patient data.
+- Never email credentials or unrelated patient data, and never emit a screenshot after credentials or patient data are visible.
 - Send every Gmail message only to `gilbertmg@gmail.com`.
 - Never select or confirm a slot until the user chooses it and confirms at action time.
 
@@ -12,7 +12,7 @@
 
 1. Exit silently unless local time is inside an approved window: 05:00–07:59 or 22:00–23:59 in `America/Costa_Rica`.
 2. Set `$env:PYTHONPATH='src'` and reuse the existing Chrome EDUS tab; do not inspect browser storage.
-3. If logged out, run `python -m edus_monitor.cli auth-required`; render `reauth_email()` from `edus_monitor.notifications` and email it only to `gilbertmg@gmail.com` when the JSON `notify` value is `true`, then stop.
+3. If logged out, run `python -m edus_monitor.cli auth-required`; render `reauth_email()` from `edus_monitor.notifications` and email it only to `gilbertmg@gmail.com` when the JSON `notify` value is `true`. Do not enter credentials or solve the CAPTCHA during a scheduled run; stop until the user completes the handoff below.
 4. Open the account holder appointment form and select service `27` and specialty `27055`.
 5. Read visible slot fields and compute SHA-256 fingerprints in memory. Pass only hashes to `python -m edus_monitor.cli diff <sha256> [<sha256> ...]`; do not include slot details in CLI arguments or state.
 6. If there are no unseen hashes, run `python -m edus_monitor.cli success` and stop silently.
@@ -35,6 +35,14 @@ Before activating schedules, Task 5 performs these tentative runs without reserv
 5. If a real slot appears, send its availability notification only to `gilbertmg@gmail.com` but never reserve it.
 
 Credentials and CAPTCHA completion always require the user's action-time approval. Do not enter credentials or proceed past a CAPTCHA without that approval.
+
+## Reauthentication Handoff
+
+1. Keep one user-visible EDUS login tab open across turns by claiming the existing tab and marking it for handoff; do not rely on an unmarked temporary tab.
+2. Let the user independently read the current CAPTCHA. After action-time approval, enter the identification sequentially, populate the password without printing it, and verify the three fields visually before submitting.
+3. Stop before **Ingresar** and obtain action-time confirmation for the submit. If EDUS rejects any field, discard the old CAPTCHA: every failed validation generates a new challenge that must be read and approved again.
+4. Do not capture or emit the page after credentials or patient data are populated. Confirm success only from the EDUS route or a sanitized status message.
+5. On the next check, when the authenticated start page is visible, run `python -m edus_monitor.cli success` to clear the one-time reauthentication notice and resume monitoring.
 
 ## User-Approved Reservation
 
