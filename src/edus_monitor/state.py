@@ -122,7 +122,8 @@ class MonitorState:
         return self.consecutive_errors == 3
 
     def record_success(self) -> None:
-        self.resume_auth()
+        if not self.auth_paused:
+            self.resume_auth()
         self.consecutive_errors = 0
 
 

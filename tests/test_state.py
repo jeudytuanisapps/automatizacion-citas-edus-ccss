@@ -60,18 +60,38 @@ class StateStoreTests(unittest.TestCase):
         self.assertEqual(state.auth_failures, 3)
 
     def test_resume_and_success_reset_auth_circuit(self):
-        for reset in (MonitorState.resume_auth, MonitorState.record_success):
-            with self.subTest(reset=reset.__name__):
-                state = MonitorState()
-                for _ in range(3):
-                    state.record_auth_failure()
+        state = MonitorState()
+        for _ in range(3):
+            state.record_auth_failure()
 
-                reset(state)
+        state.resume_auth()
 
-                self.assertFalse(state.auth_paused)
-                self.assertEqual(state.auth_failures, 0)
-                self.assertEqual(state.attempts_remaining, 3)
-                self.assertFalse(state.auth_notice_sent)
+        self.assertFalse(state.auth_paused)
+        self.assertEqual(state.auth_failures, 0)
+        self.assertEqual(state.attempts_remaining, 3)
+        self.assertFalse(state.auth_notice_sent)
+
+    def test_success_resets_partial_auth_failures_while_circuit_is_closed(self):
+        state = MonitorState()
+        state.record_auth_failure()
+        state.record_success()
+
+        self.assertFalse(state.auth_paused)
+        self.assertEqual(state.auth_failures, 0)
+        self.assertEqual(state.attempts_remaining, 3)
+
+    def test_success_does_not_clear_paused_auth_circuit(self):
+        state = MonitorState()
+        for _ in range(3):
+            state.record_auth_failure()
+
+        state.record_success()
+
+        self.assertTrue(state.auth_paused)
+        self.assertEqual(state.auth_failures, 3)
+        self.assertEqual(state.attempts_remaining, 0)
+        self.assertTrue(state.auth_notice_sent)
+        self.assertEqual(state.consecutive_errors, 0)
 
     def test_auth_circuit_round_trips_without_sensitive_state(self):
         state = MonitorState(
