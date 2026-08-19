@@ -19,8 +19,13 @@ def availability_email(slots: list[Slot]) -> Email:
 
 def reauth_email() -> Email:
     return Email(
-        "[CITA EDUS] se requiere iniciar sesión",
-        "La sesión de EDUS expiró. Abra esta misma tarea de Codex para iniciar sesión manualmente y complete el CAPTCHA en la pestaña visible de EDUS. No envíe su clave por correo; el monitor se reanudará después del acceso.",
+        "[CITA EDUS] login pausado tras 3 intentos",
+        "El login automático de EDUS falló tres veces y el scheduled job quedó pausado por completo. "
+        "Mientras esté pausado no se intentará iniciar sesión ni se revisarán citas. "
+        "Revise el acceso y, cuando autorice reanudar el job, ejecute "
+        "`python -m edus_monitor.cli resume-auth`. "
+        "El siguiente login y el reconocimiento del CAPTCHA serán automáticos; no requieren su aprobación. "
+        "No envíe su clave ni el CAPTCHA por correo.",
     )
 
 

@@ -79,7 +79,7 @@ Campos:
 ### OCR del CAPTCHA
 
 ```python
-# Estrategia con mejor tasa de acierto (~30-40% por intento)
+# Estrategia de reconocimiento automático
 from PIL import Image, ImageEnhance
 import subprocess
 
@@ -96,8 +96,10 @@ subprocess.run([
 
 - PSM 7 trata la imagen como una línea de texto
 - Whitelist alfanumérico (solo letras y números, sin símbolos)
-- **Retry loop de 20-30 intentos**: cada intento recarga la página para obtener un nuevo CAPTCHA
-- El CAPTCHA no siempre aparece — puede activarse tras varios intentos fallidos
+- El reconocimiento, llenado y envío del CAPTCHA son automáticos.
+- El login admite un máximo estricto de tres intentos confirmadamente rechazados. Cada reintento obtiene un CAPTCHA nuevo.
+- El tercer rechazo abre `auth_paused`, envía un solo correo de reautenticación y bloquea todo el monitor hasta ejecutar `python -m edus_monitor.cli resume-auth`.
+- Los fallos genéricos de red o navegador se registran como errores y no consumen intentos de autenticación.
 
 ### Submit del login
 
@@ -111,6 +113,8 @@ await page.evaluate(f"""
 ```
 
 Login exitoso si el HTML resultante contiene `"Agregar una cita"`.
+
+La confirmación final para reservar una cita sigue requiriendo la aprobación del usuario en el momento de hacer clic en **Confirmar**.
 
 ---
 
@@ -302,7 +306,7 @@ Cron: `*/5 5-7 * * *` (cada 5 minutos, 5am-7:59am)
 
 - **ViewState obligatorio**: Sin ViewState en cada POST, el servidor rechaza la petición
 - **Sesión JSF expira rápido**: Cada ciclo de monitoreo debe iniciar sesión fresca
-- **CAPTCHA impredecible**: Tasa de acierto ~30-40%, requiere retry loop de 20-30 intentos
+- **CAPTCHA impredecible**: use reconocimiento y envío automáticos, con CAPTCHA nuevo en cada reintento y un máximo de tres rechazos confirmados. El tercer rechazo pausa todo el monitor hasta `resume-auth`.
 - **IDs con `:` en JSF**: Usar `getElementById()` en vez de `querySelector()` para evitar problemas de escape CSS
 - **AJAX asíncrono**: Esperar 2-5s entre cada paso (cambio de select → carga de dependientes)
 - **Encoding**: Respuestas AJAX usan ISO-8859-1, no UTF-8
@@ -342,7 +346,7 @@ El script wrapper (`edus_citas_schedule.sh`) exporta las variables de entorno ne
 Esta guía funciona con cualquier agente que pueda ejecutar **Playwright + Python**. Los conceptos clave son:
 
 1. **JSF/PrimeFaces no es REST**: requieres un navegador (Playwright) para manejar ViewState y AJAX
-2. **CAPTCHA**: tesseract con preprocesamiento PIL es suficiente (~30-40% por intento)
+2. **CAPTCHA**: tesseract con preprocesamiento PIL realiza el reconocimiento automático; cada reintento usa una imagen nueva y se detiene después de tres rechazos confirmados.
 3. **Familiar sin cuenta propia**: login del titular → navegar a sección familiar
 4. **Watchdog silencioso**: solo notificar cuando hay acción (cupos encontrados o errores)
 5. **Ventana horaria**: 5am-8am CST es cuando hay probabilidad real de cupos

@@ -14,11 +14,19 @@
 
 - Monitor only the account holder's `ODONTOLOGIA` service (`27`) and `ODONTOLOGIA GENERAL` specialty (`27055`).
 - Run every five minutes during 05:00–07:59 and 22:00–23:59 in `America/Costa_Rica`.
-- Send notifications only to `gilbertmg@gmail.com` for new slots, first reauthentication detection, and the third consecutive failure.
+- Send notifications only to `gilbertmg@gmail.com` for new slots, automated reauthentication failure, and the third consecutive failure.
 - Never reserve unattended; recheck the chosen slot and request action-time confirmation immediately before booking.
 - Never persist or report credentials, patient identifiers, existing appointments, family details, cookies, or unrelated medical data.
 - Keep `.env`, `.edus-monitor-state.json`, logs, screenshots, and caches out of Git.
 - Work in the current checkout without a worktree; do not push or change `origin` without explicit user authorization.
+
+## Authentication Circuit-Breaker Update
+
+- Login and CAPTCHA recognition are automatic. Each confirmed EDUS rejection uses one of at most three attempts, and every retry fetches a fresh CAPTCHA.
+- The third confirmed rejection opens `auth_paused`, sends one pause notification, and blocks all browser, availability, slot, and email work.
+- `auth-status` is checked before browser navigation; `auth-failed` records only confirmed login rejections, while generic network and browser failures use `error`.
+- Only `python -m edus_monitor.cli resume-auth`, after the active lease releases, clears the pause. A successful login never clears a paused circuit.
+- User confirmation remains required immediately before final appointment reservation, not for login or CAPTCHA handling.
 
 ---
 
@@ -331,10 +339,9 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("Profesional A", message.body)
         self.assertNotIn("hash", message.body)
 
-    def test_reauth_email_explains_manual_action(self):
+    def test_reauth_email_reports_automatic_retry(self):
         message = reauth_email()
-        self.assertIn("iniciar sesión", message.body.lower())
-        self.assertIn("CAPTCHA", message.body)
+        self.assertIn("automáticamente", message.body.lower())
 
     def test_error_email_sanitizes_control_characters_and_length(self):
         message = error_email("fallo\ncon\tcontroles " + "x" * 500)
@@ -374,8 +381,8 @@ def availability_email(slots: list[Slot]) -> Email:
 
 def reauth_email() -> Email:
     return Email(
-        "EDUS: se requiere iniciar sesión",
-        "La sesión de EDUS expiró. Abra la tarea de Codex, inicie sesión y complete el CAPTCHA para reanudar el monitor.",
+        "EDUS: reintentando acceso",
+        "La sesión de EDUS expiró. El monitor volverá a intentar el acceso automáticamente.",
     )
 
 
@@ -544,7 +551,7 @@ Create `EDUS-Monitor-Runbook.md` with these mandatory sections and instructions:
 ## Scheduled Check
 1. Exit silently unless local time is inside an approved window.
 2. Reuse the existing Chrome EDUS tab; do not inspect browser storage.
-3. If logged out, run `python -m edus_monitor.cli auth-required`; email the reauthentication message only when `notify` is true, then stop.
+3. If logged out, run the automated login and CAPTCHA recognition flow. If access still fails, run `python -m edus_monitor.cli auth-required` and email the reauthentication message only when `notify` is true.
 4. Open the account holder appointment form and select service `27` and specialty `27055`.
 5. Read visible slot fields and compute SHA-256 fingerprints in memory. Pass only hashes to `python -m edus_monitor.cli diff`.
 6. If there are no unseen hashes, run `python -m edus_monitor.cli success` and stop silently.
@@ -558,18 +565,18 @@ Reopen the table, verify the chosen slot still exists, show its current details,
 
 - [ ] **Step 6: Update README monitoring instructions**
 
-Add a concise section linking `EDUS-Monitor-Runbook.md`, listing the two windows and explaining that Gmail alerts do not reserve appointments. Include the test command and state that CAPTCHA completion and final booking confirmation require the user.
+Add a concise section linking `EDUS-Monitor-Runbook.md`, listing the two windows and explaining that Gmail alerts do not reserve appointments. Include the test command and state that final booking confirmation requires the user.
 
 - [ ] **Step 7: Validate documentation and commit**
 
 Run:
 
 ```powershell
-rg -n "gilbertmg@gmail.com|05:00|22:00|Never|Nunca|CAPTCHA" EDUS-Monitor-Runbook.md README.md
+rg -n "gilbertmg@gmail.com|05:00|22:00|Never|Nunca|automated|automatizado" EDUS-Monitor-Runbook.md README.md
 git diff --check
 ```
 
-Expected: required rules appear and `git diff --check` exits 0.
+Expected: scheduling, automated authentication, and reservation guardrails appear, and `git diff --check` exits 0.
 
 ```powershell
 git add src/edus_monitor/cli.py tests/test_cli.py EDUS-Monitor-Runbook.md README.md
@@ -605,7 +612,7 @@ Expected: 15 tests pass; diff check succeeds; both private files are ignored; on
 
 - [ ] **Step 2: Perform a read-only EDUS browser trial**
 
-Follow the runbook once without scheduling. Verify login state, open the account holder form, select Odontology General, and read availability. Do not click any slot or reservation control. If CAPTCHA appears, pause for the user's action-time approval and completion.
+Follow the runbook once without scheduling. Run the automated login flow, open the account holder form, select Odontology General, and read availability. Do not click any slot or reservation control.
 
 - [ ] **Step 3: Send and verify one labeled Gmail test**
 

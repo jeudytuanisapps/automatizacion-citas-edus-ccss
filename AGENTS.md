@@ -22,7 +22,7 @@ Use four-space indentation, type hints, and small single-purpose Python modules.
 
 ## Testing Guidelines
 
-Tests use the standard-library `unittest` framework and follow `test_<behavior>` naming. Add boundary tests for schedules and regression tests for privacy, deduplication, malformed state, or authentication handoffs. Browser, Gmail, and CAPTCHA tests must remain supervised and must not reserve appointments. Run the full suite after every change; no coverage threshold is configured.
+Tests use the standard-library `unittest` framework and follow `test_<behavior>` naming. Add boundary tests for schedules and regression tests for privacy, deduplication, malformed state, or authentication handoffs. Browser, Gmail, and authentication tests must not reserve appointments. Run the full suite after every change; no coverage threshold is configured.
 
 ## Commit & Pull Request Guidelines
 
@@ -30,4 +30,4 @@ History uses short imperative subjects such as `Add EDUS monitoring schedule gua
 
 ## Security & Configuration
 
-Keep `EDUS_CEDULA` and `EDUS_CLAVE` only in the ignored `.env`. Never commit cookies, CAPTCHA images, patient or family data, appointment details, logs, or `.edus-monitor-state.json`. Every email subject must start with `[CITA EDUS] ` and go only to the configured recipient. CAPTCHA submission and final reservation always require current user confirmation.
+Keep `EDUS_CEDULA` and `EDUS_CLAVE` only in the ignored `.env`. Login and CAPTCHA recognition are automatic. After three confirmed login rejections, `auth_paused` blocks the entire scheduled job until the user explicitly runs `python -m edus_monitor.cli resume-auth`; generic network or browser failures do not consume those attempts. Only the final appointment reservation requires user confirmation.

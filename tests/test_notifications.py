@@ -25,13 +25,18 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("Profesional A", message.body)
         self.assertNotIn("hash", message.body)
 
-    def test_reauth_email_explains_manual_action(self):
+    def test_reauth_email_explains_total_pause_and_automatic_resume_login(self):
         message = reauth_email()
-        self.assertIn("iniciar sesión", message.body.lower())
-        self.assertIn("CAPTCHA", message.body)
-        self.assertIn("manualmente", message.body.lower())
-        self.assertIn("misma tarea", message.body.lower())
-        self.assertIn("no envíe su clave", message.body.lower())
+        body = message.body.lower()
+
+        self.assertIn("tres", body)
+        self.assertIn("pausado por completo", body)
+        self.assertIn("resume-auth", body)
+        self.assertIn("automático", body)
+        self.assertIn("no requieren su aprobación", body)
+        self.assertIn("no envíe su clave", body)
+        self.assertNotIn("manual", body)
+        self.assertNotIn("complete el captcha", body)
 
     def test_error_email_sanitizes_control_characters_and_length(self):
         message = error_email("fallo\ncon\tcontroles " + "x" * 500)
