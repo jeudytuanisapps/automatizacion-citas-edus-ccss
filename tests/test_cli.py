@@ -55,6 +55,50 @@ class CliTests(unittest.TestCase):
         self.assertTrue(self.call("auth-required")[1]["notify"])
         self.assertFalse(self.call("auth-required")[1]["notify"])
 
+    def test_auth_failures_open_circuit_on_third_rejection(self):
+        self.assertEqual(
+            self.call("auth-status")[1],
+            {"paused": False, "attempts_remaining": 3},
+        )
+        self.assertEqual(
+            self.call("auth-failed")[1],
+            {"failures": 1, "attempts_remaining": 2, "paused": False, "notify": False},
+        )
+        self.call("auth-failed")
+        self.assertEqual(
+            self.call("auth-failed")[1],
+            {"failures": 3, "attempts_remaining": 0, "paused": True, "notify": True},
+        )
+        self.assertEqual(
+            self.call("auth-failed")[1],
+            {"failures": 3, "attempts_remaining": 0, "paused": True, "notify": False},
+        )
+
+    def test_resume_auth_waits_for_active_scheduled_owner(self):
+        for _ in range(3):
+            self.call("auth-failed")
+        token = self.call("acquire")[1]["token"]
+
+        self.assertEqual(self.call("resume-auth")[1], {"resumed": False})
+        self.assertTrue(self.call("auth-status")[1]["paused"])
+
+        self.assertEqual(self.call("release", token)[1], {"released": True})
+        self.assertEqual(self.call("resume-auth")[1], {"resumed": True})
+        self.assertEqual(
+            self.call("auth-status")[1],
+            {"paused": False, "attempts_remaining": 3},
+        )
+
+    def test_success_does_not_clear_paused_auth_circuit(self):
+        for _ in range(3):
+            self.call("auth-failed")
+
+        self.assertEqual(self.call("success")[1], {"ok": True})
+        self.assertEqual(
+            self.call("auth-status")[1],
+            {"paused": True, "attempts_remaining": 0},
+        )
+
     def test_third_error_notifies(self):
         self.assertFalse(self.call("error")[1]["notify"])
         self.assertFalse(self.call("error")[1]["notify"])

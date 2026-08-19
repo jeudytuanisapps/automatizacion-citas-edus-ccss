@@ -20,6 +20,9 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("acquire")
     commands.add_parser("renew").add_argument("token")
     commands.add_parser("release").add_argument("token")
+    commands.add_parser("auth-status")
+    commands.add_parser("auth-failed")
+    commands.add_parser("resume-auth")
     commands.add_parser("auth-required")
     commands.add_parser("success")
     commands.add_parser("error")
@@ -47,6 +50,35 @@ def main(argv=None, stdout=None) -> int:
         state.mark_notified(args.fingerprints)
         store.save(state)
         response = {"marked": len(args.fingerprints)}
+    elif args.command == "auth-status":
+        state = store.load()
+        response = {
+            "paused": state.auth_paused,
+            "attempts_remaining": state.attempts_remaining,
+        }
+    elif args.command == "auth-failed":
+        state = store.load()
+        notify = state.record_auth_failure()
+        store.save(state)
+        response = {
+            "failures": state.auth_failures,
+            "attempts_remaining": state.attempts_remaining,
+            "paused": state.auth_paused,
+            "notify": notify,
+        }
+    elif args.command == "resume-auth":
+        lock = StateLock(args.state)
+        token = lock.acquire()
+        if token is None:
+            response = {"resumed": False}
+        else:
+            try:
+                state = store.load()
+                state.resume_auth()
+                store.save(state)
+                response = {"resumed": True}
+            finally:
+                lock.release(token)
     elif args.command == "auth-required":
         state = store.load()
         response = {"notify": state.mark_auth_required()}
