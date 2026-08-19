@@ -71,10 +71,24 @@ def _advisory_mutex(path: Path):
 class MonitorState:
     notified: set[str] = field(default_factory=set)
     auth_notice_sent: bool = False
+    auth_failures: int = 0
+    auth_paused: bool = False
     consecutive_errors: int = 0
 
     def __post_init__(self) -> None:
         _validate_fingerprints(self.notified)
+        if (
+            not isinstance(self.auth_failures, int)
+            or isinstance(self.auth_failures, bool)
+            or not 0 <= self.auth_failures <= 3
+            or not isinstance(self.auth_paused, bool)
+            or self.auth_paused != (self.auth_failures == 3)
+        ):
+            raise ValueError("invalid authentication circuit state")
+
+    @property
+    def attempts_remaining(self) -> int:
+        return 0 if self.auth_paused else 3 - self.auth_failures
 
     def unseen(self, fingerprints: list[str]) -> list[str]:
         _validate_fingerprints(fingerprints)
@@ -89,12 +103,26 @@ class MonitorState:
         self.auth_notice_sent = True
         return notify
 
+    def record_auth_failure(self) -> bool:
+        if self.auth_paused:
+            return False
+        self.auth_failures += 1
+        if self.auth_failures < 3:
+            return False
+        self.auth_paused = True
+        return self.mark_auth_required()
+
+    def resume_auth(self) -> None:
+        self.auth_failures = 0
+        self.auth_paused = False
+        self.auth_notice_sent = False
+
     def record_error(self) -> bool:
         self.consecutive_errors += 1
         return self.consecutive_errors == 3
 
     def record_success(self) -> None:
-        self.auth_notice_sent = False
+        self.resume_auth()
         self.consecutive_errors = 0
 
 
@@ -111,10 +139,16 @@ class StateStore:
                 return MonitorState()
             notified = data.get("notified", [])
             auth_notice_sent = data.get("auth_notice_sent", False)
+            auth_failures = data.get("auth_failures", 0)
+            auth_paused = data.get("auth_paused", False)
             consecutive_errors = data.get("consecutive_errors", 0)
             if (
                 not isinstance(notified, list)
                 or not isinstance(auth_notice_sent, bool)
+                or not isinstance(auth_failures, int)
+                or isinstance(auth_failures, bool)
+                or not 0 <= auth_failures <= 3
+                or not isinstance(auth_paused, bool)
                 or not isinstance(consecutive_errors, int)
                 or isinstance(consecutive_errors, bool)
                 or consecutive_errors < 0
@@ -123,6 +157,8 @@ class StateStore:
             return MonitorState(
                 notified=set(notified),
                 auth_notice_sent=auth_notice_sent,
+                auth_failures=auth_failures,
+                auth_paused=auth_paused,
                 consecutive_errors=consecutive_errors,
             )
         except (OSError, UnicodeError, TypeError, ValueError, json.JSONDecodeError):
@@ -133,6 +169,8 @@ class StateStore:
         payload = {
             "notified": sorted(state.notified),
             "auth_notice_sent": state.auth_notice_sent,
+            "auth_failures": state.auth_failures,
+            "auth_paused": state.auth_paused,
             "consecutive_errors": state.consecutive_errors,
         }
         _atomic_write_text(self.path, json.dumps(payload, indent=2) + "\n")

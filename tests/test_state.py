@@ -25,10 +25,106 @@ class StateStoreTests(unittest.TestCase):
         self.assertEqual(self.store.load(), MonitorState())
 
     def test_only_fingerprints_and_counters_are_persisted(self):
-        state = MonitorState(notified={FINGERPRINT_ABC}, auth_notice_sent=True, consecutive_errors=2)
+        state = MonitorState(
+            notified={FINGERPRINT_ABC},
+            auth_notice_sent=True,
+            auth_failures=3,
+            auth_paused=True,
+            consecutive_errors=2,
+        )
         self.store.save(state)
         payload = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(set(payload), {"notified", "auth_notice_sent", "consecutive_errors"})
+        self.assertEqual(
+            set(payload),
+            {
+                "notified",
+                "auth_notice_sent",
+                "auth_failures",
+                "auth_paused",
+                "consecutive_errors",
+            },
+        )
+
+    def test_third_auth_failure_pauses_and_notifies_once(self):
+        state = MonitorState()
+
+        self.assertFalse(state.record_auth_failure())
+        self.assertEqual(state.attempts_remaining, 2)
+        self.assertFalse(state.record_auth_failure())
+        self.assertEqual(state.attempts_remaining, 1)
+        self.assertTrue(state.record_auth_failure())
+        self.assertTrue(state.auth_paused)
+        self.assertEqual(state.attempts_remaining, 0)
+
+        self.assertFalse(state.record_auth_failure())
+        self.assertEqual(state.auth_failures, 3)
+
+    def test_resume_and_success_reset_auth_circuit(self):
+        for reset in (MonitorState.resume_auth, MonitorState.record_success):
+            with self.subTest(reset=reset.__name__):
+                state = MonitorState()
+                for _ in range(3):
+                    state.record_auth_failure()
+
+                reset(state)
+
+                self.assertFalse(state.auth_paused)
+                self.assertEqual(state.auth_failures, 0)
+                self.assertEqual(state.attempts_remaining, 3)
+                self.assertFalse(state.auth_notice_sent)
+
+    def test_auth_circuit_round_trips_without_sensitive_state(self):
+        state = MonitorState(
+            notified={FINGERPRINT_ABC},
+            auth_notice_sent=True,
+            auth_failures=3,
+            auth_paused=True,
+            consecutive_errors=2,
+        )
+        self.store.save(state)
+
+        self.assertEqual(self.store.load(), state)
+        payload = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            set(payload),
+            {
+                "notified",
+                "auth_notice_sent",
+                "auth_failures",
+                "auth_paused",
+                "consecutive_errors",
+            },
+        )
+
+    def test_old_state_defaults_to_closed_auth_circuit(self):
+        self.path.write_text(
+            json.dumps(
+                {
+                    "notified": [FINGERPRINT_ABC],
+                    "auth_notice_sent": False,
+                    "consecutive_errors": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        state = self.store.load()
+
+        self.assertEqual(state.auth_failures, 0)
+        self.assertFalse(state.auth_paused)
+
+    def test_malformed_auth_circuit_recovers_to_empty_state(self):
+        malformed = (
+            {"auth_failures": -1, "auth_paused": False},
+            {"auth_failures": 4, "auth_paused": True},
+            {"auth_failures": True, "auth_paused": False},
+            {"auth_failures": 3, "auth_paused": False},
+            {"auth_failures": 2, "auth_paused": True},
+        )
+        for payload in malformed:
+            with self.subTest(payload=payload):
+                self.path.write_text(json.dumps(payload), encoding="utf-8")
+                self.assertEqual(self.store.load(), MonitorState())
 
     def test_save_does_not_reuse_another_writers_temporary_path(self):
         shared_temporary = self.path.with_suffix(self.path.suffix + ".tmp")
