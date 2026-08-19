@@ -67,19 +67,24 @@ Add these tests to `StateStoreTests`:
         self.assertFalse(state.record_auth_failure())
         self.assertEqual(state.auth_failures, 3)
 
-    def test_resume_and_success_reset_auth_circuit(self):
-        for reset in (MonitorState.resume_auth, MonitorState.record_success):
-            with self.subTest(reset=reset.__name__):
-                state = MonitorState()
-                for _ in range(3):
-                    state.record_auth_failure()
+    def test_resume_resets_auth_circuit(self):
+        state = MonitorState(auth_notice_sent=True, auth_failures=3, auth_paused=True)
 
-                reset(state)
+        state.resume_auth()
 
-                self.assertFalse(state.auth_paused)
-                self.assertEqual(state.auth_failures, 0)
-                self.assertEqual(state.attempts_remaining, 3)
-                self.assertFalse(state.auth_notice_sent)
+        self.assertFalse(state.auth_paused)
+        self.assertEqual(state.auth_failures, 0)
+        self.assertEqual(state.attempts_remaining, 3)
+        self.assertFalse(state.auth_notice_sent)
+
+    def test_success_does_not_clear_paused_auth_circuit(self):
+        state = MonitorState(auth_notice_sent=True, auth_failures=3, auth_paused=True)
+
+        state.record_success()
+
+        self.assertTrue(state.auth_paused)
+        self.assertEqual(state.auth_failures, 3)
+        self.assertTrue(state.auth_notice_sent)
 
     def test_auth_circuit_round_trips_without_sensitive_state(self):
         state = MonitorState(
@@ -190,7 +195,8 @@ class MonitorState:
         self.auth_notice_sent = False
 
     def record_success(self) -> None:
-        self.resume_auth()
+        if not self.auth_paused:
+            self.resume_auth()
         self.consecutive_errors = 0
 ```
 
@@ -273,14 +279,14 @@ Add to `CliTests`:
             {"paused": False, "attempts_remaining": 3},
         )
 
-    def test_success_clears_paused_auth_circuit(self):
+    def test_success_does_not_clear_paused_auth_circuit(self):
         for _ in range(3):
             self.call("auth-failed")
 
         self.assertEqual(self.call("success")[1], {"ok": True})
         self.assertEqual(
             self.call("auth-status")[1],
-            {"paused": False, "attempts_remaining": 3},
+            {"paused": True, "attempts_remaining": 0},
         )
 ```
 
@@ -289,7 +295,7 @@ Add to `CliTests`:
 Run:
 
 ```powershell
-$env:PYTHONPATH='src'; python -m unittest tests.test_cli.CliTests.test_auth_failures_open_circuit_on_third_rejection tests.test_cli.CliTests.test_resume_auth_waits_for_active_scheduled_owner tests.test_cli.CliTests.test_success_clears_paused_auth_circuit -v
+$env:PYTHONPATH='src'; python -m unittest tests.test_cli.CliTests.test_auth_failures_open_circuit_on_third_rejection tests.test_cli.CliTests.test_resume_auth_waits_for_active_scheduled_owner tests.test_cli.CliTests.test_success_does_not_clear_paused_auth_circuit -v
 ```
 
 Expected: argparse exits with an invalid-command error for `auth-status`.

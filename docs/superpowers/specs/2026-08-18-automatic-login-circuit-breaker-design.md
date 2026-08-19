@@ -18,7 +18,7 @@ The state transitions are:
 - `record_auth_failure()` increments `auth_failures` up to three. The third failure sets `auth_paused`, marks the notice as sent, and requests exactly one notification.
 - Further failure records while paused do not increment the counter or request another notification.
 - `resume_auth()` clears `auth_failures`, `auth_paused`, and the pause-notice flag.
-- `record_success()` also clears all authentication failure and pause state, in addition to the existing consecutive-error reset.
+- `record_success()` clears partial authentication failures only while the circuit is closed and always resets consecutive generic errors. It never clears `auth_paused`; only `resume_auth()` can reopen a paused job.
 
 ## CLI Contract
 
@@ -61,6 +61,6 @@ Retain the existing rules against screenshots containing credentials or patient 
 
 ## Testing
 
-Add state tests for the first two failures, the third-failure transition, saturation while paused, successful-login reset, explicit-resume reset, backward-compatible loading, malformed new fields, and persistence containing only approved fields. Add CLI tests for `auth-status`, all `auth-failed` responses, a busy and successful `resume-auth`, and `success` clearing the circuit breaker. Update notification tests to require automatic-login and paused-job wording while rejecting manual-login, CAPTCHA-completion, or per-login approval instructions.
+Add state tests for the first two failures, the third-failure transition, saturation while paused, successful-login reset while closed, explicit-resume reset, `success` preserving a paused circuit, backward-compatible loading, malformed new fields, and persistence containing only approved fields. Add CLI tests for `auth-status`, all `auth-failed` responses, a busy and successful `resume-auth`, and `success` preserving a paused circuit. Update notification tests to require automatic-login and paused-job wording while rejecting manual-login, CAPTCHA-completion, or per-login approval instructions.
 
 Run the complete `unittest` suite and `git diff --check`. Browser tests remain read-only with respect to appointments and must not reserve a slot.
