@@ -549,15 +549,19 @@ Create `EDUS-Monitor-Runbook.md` with these mandatory sections and instructions:
 - Never select or confirm a slot until the user chooses it and confirms at action time.
 
 ## Scheduled Check
-1. Exit silently unless local time is inside an approved window.
-2. Reuse the existing Chrome EDUS tab; do not inspect browser storage.
-3. If logged out, run the automated login and CAPTCHA recognition flow. If access still fails, run `python -m edus_monitor.cli auth-required` and email the reauthentication message only when `notify` is true.
-4. Open the account holder appointment form and select service `27` and specialty `27055`.
-5. Read visible slot fields and compute SHA-256 fingerprints in memory. Pass only hashes to `python -m edus_monitor.cli diff`.
-6. If there are no unseen hashes, run `python -m edus_monitor.cli success` and stop silently.
-7. Render an availability email for unseen slots and send it only to `gilbertmg@gmail.com`.
-8. After Gmail reports success, run `python -m edus_monitor.cli mark <hashes>` and then `success`.
-9. On sanitized failures, run `error`; email only when its `notify` value is true.
+1. Acquire the lease and exit silently unless local time is inside an approved window. In the `try` block, run `python -m edus_monitor.cli auth-status` before any browser work.
+2. If `paused` is true, perform no browser, availability, slot, or email work; release the lease in `finally` and exit silently.
+3. Reuse the existing Chrome EDUS tab without inspecting browser storage. If login is needed, make no more than `attempts_remaining` automatic attempts and fetch a fresh CAPTCHA for every attempt.
+4. After each explicit EDUS login rejection, renew the lease and run `python -m edus_monitor.cli auth-failed`.
+5. When `auth-failed` returns `paused: true`, stop the entire workflow. Send `reauth_email()` only when that response also has `notify: true`, then release the lease in `finally`.
+6. On successful login, run `python -m edus_monitor.cli success` and continue availability monitoring without an approval checkpoint. Success never clears an already paused circuit; only `resume-auth` does.
+7. Count network and browser failures through `error`, not `auth-failed`.
+8. Open the account holder appointment form and select service `27` and specialty `27055`.
+9. Read visible slot fields and compute SHA-256 fingerprints in memory. Pass only hashes to `python -m edus_monitor.cli diff`.
+10. If there are no unseen hashes, run `python -m edus_monitor.cli success` and stop silently.
+11. Render an availability email for unseen slots and send it only to `gilbertmg@gmail.com`.
+12. After Gmail reports success, run `python -m edus_monitor.cli mark <hashes>` and then `success`.
+13. On sanitized failures, run `error`; email only when its `notify` value is true.
 
 ## User-Approved Reservation
 Reopen the table, verify the chosen slot still exists, show its current details, and request confirmation immediately before clicking the final reservation control.
