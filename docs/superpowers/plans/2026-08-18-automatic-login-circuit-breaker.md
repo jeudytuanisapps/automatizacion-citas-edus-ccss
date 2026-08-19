@@ -480,14 +480,14 @@ git commit -m "Pause monitor after failed automatic logins"
 
 ---
 
-### Task 4: Final Integration Verification
+### Task 4: Final Integration and Full-System Verification
 
 **Files:**
 - Verify: all files changed by Tasks 1-3
 
 **Interfaces:**
 - Consumes: complete authentication circuit breaker and operational workflow.
-- Produces: fresh evidence that the repository is internally consistent and ready for a read-only live trial.
+- Produces: fresh evidence that the repository is internally consistent and that the complete live monitor works through automatic login, read-only availability inspection, and sanitized notification without reserving an appointment.
 
 - [ ] **Step 1: Exercise the CLI state machine with disposable state**
 
@@ -519,11 +519,25 @@ git status --short
 
 Expected: all tests PASS, whitespace validation succeeds, and status contains only intended repository changes.
 
-- [ ] **Step 3: Request code review and address findings**
+- [ ] **Step 3: Run the live read-only full-system trial**
+
+Follow `EDUS-Monitor-Runbook.md` against the official EDUS site using the configured local `.env` without printing secrets:
+
+1. Use a disposable `EDUS_MONITOR_STATE` path under `$env:TEMP` and acquire the normal renewable lease.
+2. Verify `auth-status` permits execution before any browser action.
+3. Run the fully automatic login and CAPTCHA-recognition loop, using a fresh CAPTCHA for each attempt and recording every explicit rejection with `auth-failed`.
+4. If login succeeds, call `success`, navigate to the existing Odontología General availability view, and inspect it without selecting or reserving any slot.
+5. Send one clearly labeled `[CITA EDUS] PRUEBA` email containing no credentials, CAPTCHA text, patient data, or real appointment details, and state that no appointment was reserved.
+6. If the third login attempt fails, verify `auth-status` returns `paused: true`, verify no availability/browser work occurs afterward, send the single pause notification when `notify: true`, and end the trial without bypassing `auth_paused`.
+7. Release the lease in `finally` and inspect the disposable state to confirm it contains only approved hashes, booleans, and counters.
+
+Expected: either the authenticated read-only path and sanitized test email complete, or three explicit login rejections open the circuit and prove the total workflow is blocked. No path selects or reserves an appointment.
+
+- [ ] **Step 4: Request code review and address findings**
 
 Use `superpowers:requesting-code-review` against the commits produced by Tasks 1-3. Fix all Critical and Important findings, rerun the complete suite and `git diff --check`, and record any intentionally deferred Minor findings in the handoff.
 
-- [ ] **Step 4: Commit review fixes if needed**
+- [ ] **Step 5: Commit review fixes if needed**
 
 ```powershell
 git add src/edus_monitor/state.py src/edus_monitor/cli.py src/edus_monitor/notifications.py tests/test_state.py tests/test_cli.py tests/test_notifications.py EDUS-Monitor-Runbook.md EDUS-Citas-Automation-Guide.md README.md AGENTS.md docs/superpowers/specs/2026-08-18-edus-appointment-monitor-design.md docs/superpowers/plans/2026-08-18-edus-appointment-monitor.md
