@@ -13,6 +13,8 @@ from .model import Slot, slot_fingerprint
 
 SERVICE_ID = "27"
 SPECIALTY_ID = "27055"
+LOGIN_STATUS_WAIT_ATTEMPTS = 50
+LOGIN_STATUS_WAIT_MILLISECONDS = 100
 
 
 class TransientBrowserError(RuntimeError):
@@ -59,6 +61,16 @@ def classify_login_page(page) -> LoginReport:
     return LoginReport(LoginOutcome.TRANSIENT_ERROR)
 
 
+def wait_for_login_result(page) -> LoginReport:
+    """Wait up to five seconds for a sanitized login outcome after submission."""
+    for _ in range(LOGIN_STATUS_WAIT_ATTEMPTS):
+        report = classify_login_page(page)
+        if report.outcome is not LoginOutcome.TRANSIENT_ERROR:
+            return report
+        page.wait_for_timeout(LOGIN_STATUS_WAIT_MILLISECONDS)
+    return LoginReport(LoginOutcome.TRANSIENT_ERROR)
+
+
 class PlaywrightBrowserSession:
     """One browser context that can authenticate and read appointment availability."""
 
@@ -77,7 +89,7 @@ class PlaywrightBrowserSession:
             self._page.get_by_label("Identificación").fill(credentials.cedula)
             self._page.get_by_label("Clave").fill(credentials.clave)
             self._page.get_by_role("button", name="Ingresar").click()
-            return classify_login_page(self._page)
+            return wait_for_login_result(self._page)
         except Exception as error:
             return classify_exception(error)
 
@@ -106,8 +118,8 @@ class PlaywrightBrowserSession:
                     )
                 )
             return slots
-        except Exception as error:
-            raise TransientBrowserError("unable to read EDUS availability") from error
+        except Exception:
+            raise TransientBrowserError("unable to read EDUS availability") from None
 
     def close(self) -> None:
         if self._closed:
@@ -140,15 +152,33 @@ class PlaywrightBrowserFactory:
 
     def __call__(self) -> PlaywrightBrowserSession:
         launcher = self._playwright_loader or _load_playwright_launcher
-        playwright = launcher().start()
-        browser = playwright.chromium.launch(headless=self._headless)
-        context = browser.new_context()
-        page = context.new_page()
-        page.goto(self._url)
-        return PlaywrightBrowserSession(page, context, browser, playwright)
+        playwright = None
+        browser = None
+        context = None
+        try:
+            playwright = launcher().start()
+            browser = playwright.chromium.launch(headless=self._headless)
+            context = browser.new_context()
+            page = context.new_page()
+            page.goto(self._url)
+            return PlaywrightBrowserSession(page, context, browser, playwright)
+        except Exception:
+            _close_quietly(context, "close")
+            _close_quietly(browser, "close")
+            _close_quietly(playwright, "stop")
+            raise
 
 
 def _load_playwright_launcher() -> _PlaywrightLauncher:
     from playwright.sync_api import sync_playwright
 
     return sync_playwright()
+
+
+def _close_quietly(resource, method: str) -> None:
+    if resource is None:
+        return
+    try:
+        getattr(resource, method)()
+    except Exception:
+        pass
