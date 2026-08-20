@@ -59,6 +59,12 @@ class StateStoreTests(unittest.TestCase):
         self.assertFalse(state.record_auth_failure())
         self.assertEqual(state.auth_failures, 3)
 
+    def test_third_failure_notifies_even_when_legacy_notice_flag_is_set(self):
+        state = MonitorState(auth_notice_sent=True)
+        state.record_auth_failure()
+        state.record_auth_failure()
+        self.assertTrue(state.record_auth_failure())
+
     def test_resume_and_success_reset_auth_circuit(self):
         state = MonitorState()
         for _ in range(3):
@@ -217,6 +223,7 @@ class StateLockTests(unittest.TestCase):
             clock=lambda: self.now,
             lease_seconds=1_800,
         )
+        self.store = StateStore(self.state_path)
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -254,3 +261,18 @@ class StateLockTests(unittest.TestCase):
             shared_temporary.read_text(encoding="utf-8"),
             "owned by another writer",
         )
+
+    def test_update_state_rejects_stale_token_without_writing(self):
+        token = self.lock.acquire()
+        replacement = StateLock(self.state_path, clock=lambda: self.now)
+        self.now = 2_801.0
+        replacement_token = replacement.acquire()
+        self.assertIsNotNone(replacement_token)
+        owned, result = self.lock.update_state(
+            token,
+            self.store,
+            lambda state: state.record_error(),
+        )
+        self.assertFalse(owned)
+        self.assertIsNone(result)
+        self.assertEqual(self.store.load().consecutive_errors, 0)

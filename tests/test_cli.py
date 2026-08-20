@@ -27,7 +27,8 @@ class CliTests(unittest.TestCase):
     def test_diff_and_mark_round_trip(self):
         _, first = self.call("diff", FINGERPRINT_A, FINGERPRINT_B)
         self.assertEqual(first, {"unseen": [FINGERPRINT_A, FINGERPRINT_B]})
-        self.call("mark", FINGERPRINT_A)
+        token = self.call("acquire")[1]["token"]
+        self.call("mark", "--token", token, FINGERPRINT_A)
         _, second = self.call("diff", FINGERPRINT_A, FINGERPRINT_B)
         self.assertEqual(second, {"unseen": [FINGERPRINT_B]})
 
@@ -60,24 +61,25 @@ class CliTests(unittest.TestCase):
             self.call("auth-status")[1],
             {"paused": False, "attempts_remaining": 3},
         )
+        token = self.call("acquire")[1]["token"]
         self.assertEqual(
-            self.call("auth-failed")[1],
+            self.call("auth-failed", "--token", token)[1],
             {"failures": 1, "attempts_remaining": 2, "paused": False, "notify": False},
         )
-        self.call("auth-failed")
+        self.call("auth-failed", "--token", token)
         self.assertEqual(
-            self.call("auth-failed")[1],
+            self.call("auth-failed", "--token", token)[1],
             {"failures": 3, "attempts_remaining": 0, "paused": True, "notify": True},
         )
         self.assertEqual(
-            self.call("auth-failed")[1],
+            self.call("auth-failed", "--token", token)[1],
             {"failures": 3, "attempts_remaining": 0, "paused": True, "notify": False},
         )
 
     def test_resume_auth_waits_for_active_scheduled_owner(self):
-        for _ in range(3):
-            self.call("auth-failed")
         token = self.call("acquire")[1]["token"]
+        for _ in range(3):
+            self.call("auth-failed", "--token", token)
 
         self.assertEqual(self.call("resume-auth")[1], {"resumed": False})
         self.assertTrue(self.call("auth-status")[1]["paused"])
@@ -90,16 +92,38 @@ class CliTests(unittest.TestCase):
         )
 
     def test_success_does_not_clear_paused_auth_circuit(self):
+        token = self.call("acquire")[1]["token"]
         for _ in range(3):
-            self.call("auth-failed")
+            self.call("auth-failed", "--token", token)
 
-        self.assertEqual(self.call("success")[1], {"ok": True})
+        self.assertEqual(self.call("success", "--token", token)[1], {"ok": True})
         self.assertEqual(
             self.call("auth-status")[1],
             {"paused": True, "attempts_remaining": 0},
         )
 
     def test_third_error_notifies(self):
-        self.assertFalse(self.call("error")[1]["notify"])
-        self.assertFalse(self.call("error")[1]["notify"])
-        self.assertTrue(self.call("error")[1]["notify"])
+        token = self.call("acquire")[1]["token"]
+        self.assertFalse(self.call("error", "--token", token)[1]["notify"])
+        self.assertFalse(self.call("error", "--token", token)[1]["notify"])
+        self.assertTrue(self.call("error", "--token", token)[1]["notify"])
+
+    def test_auth_failed_requires_current_lease_token(self):
+        code, response = self.call("auth-failed")
+        self.assertNotEqual(code, 0)
+        self.assertIn("token", response["error"])
+
+    def test_stale_token_does_not_mutate_state(self):
+        stale = self.call("acquire")[1]["token"]
+        self.assertTrue(self.call("release", stale)[1]["released"])
+        current = self.call("acquire")[1]["token"]
+
+        self.assertEqual(
+            self.call("mark", "--token", stale, FINGERPRINT_A)[1],
+            {"updated": False},
+        )
+        self.assertEqual(
+            self.call("diff", FINGERPRINT_A)[1],
+            {"unseen": [FINGERPRINT_A]},
+        )
+        self.call("release", current)

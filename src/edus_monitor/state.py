@@ -110,7 +110,8 @@ class MonitorState:
         if self.auth_failures < 3:
             return False
         self.auth_paused = True
-        return self.mark_auth_required()
+        self.auth_notice_sent = True
+        return True
 
     def resume_auth(self) -> None:
         self.auth_failures = 0
@@ -252,3 +253,23 @@ class StateLock:
                 return False
             self.path.unlink(missing_ok=True)
             return True
+
+    def update_state(
+        self,
+        token: str,
+        store: StateStore,
+        mutate: Callable[[MonitorState], object],
+    ) -> tuple[bool, object | None]:
+        with _advisory_mutex(self.mutex_path):
+            now = float(self.clock())
+            lease = self._load_lease()
+            if (
+                lease is None
+                or lease[1] <= now
+                or not self._token_matches(lease[0], token)
+            ):
+                return False, None
+            state = store.load()
+            result = mutate(state)
+            store.save(state)
+            return True, result
