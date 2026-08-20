@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+from .browser import BrowserFactory, BrowserSession, LoginOutcome
+from .config import WorkerSettings
+from .model import Slot, slot_fingerprint
+from .notifications import Email, availability_email, error_email, reauth_email
+from .state import StateLock, StateStore
+
+
+class EmailSender(Protocol):
+    """Host-provided transport for already-rendered, privacy-safe emails."""
+
+    def send(self, email: Email) -> None: ...
+
+
+class WorkerStatus(str, Enum):
+    BUSY = "busy"
+    PAUSED = "paused"
+    AUTHENTICATED = "authenticated"
+    AUTH_PAUSED = "auth_paused"
+    CAPTCHA_BLOCKED = "captcha_blocked"
+    NO_SLOTS = "no_slots"
+    SLOTS_NOTIFIED = "slots_notified"
+    TRANSIENT_ERROR = "transient_error"
+    LEASE_LOST = "lease_lost"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerResult:
+    status: WorkerStatus
+    attempts_used: int = 0
+    slots_seen: int = 0
+    notification_sent: bool = False
+
+
+def _record_transient_error(
+    lock: StateLock,
+    token: str,
+    store: StateStore,
+    sender: EmailSender,
+    *,
+    attempts_used: int,
+) -> WorkerResult:
+    owned, notify = lock.update_state(token, store, lambda state: state.record_error())
+    if not owned:
+        return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+    if not notify:
+        return WorkerResult(WorkerStatus.TRANSIENT_ERROR, attempts_used=attempts_used)
+    if not lock.renew(token):
+        return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+    try:
+        sender.send(error_email("transient browser failure"))
+    except Exception:
+        pass
+    return WorkerResult(
+        WorkerStatus.TRANSIENT_ERROR,
+        attempts_used=attempts_used,
+        notification_sent=True,
+    )
+
+
+def _fingerprinted_slots(slots: list[Slot]) -> list[Slot]:
+    """Recompute fingerprints rather than trusting data returned by an adapter."""
+    return [
+        Slot(
+            date=slot.date,
+            time=slot.time,
+            clinic=slot.clinic,
+            professional=slot.professional,
+            fingerprint=slot_fingerprint(
+                slot.date,
+                slot.time,
+                slot.clinic,
+                slot.professional,
+            ),
+        )
+        for slot in slots
+    ]
+
+
+def run_once(
+    settings: WorkerSettings,
+    browser_factory: BrowserFactory,
+    sender: EmailSender,
+) -> WorkerResult:
+    """Perform one read-only, lease-protected EDUS availability pass."""
+    store = StateStore(settings.state_path)
+    lock = StateLock(settings.state_path)
+    token = lock.acquire()
+    if token is None:
+        return WorkerResult(WorkerStatus.BUSY)
+
+    attempts_used = 0
+    authenticated_session: BrowserSession | None = None
+    try:
+        state = store.load()
+        if state.auth_paused:
+            return WorkerResult(WorkerStatus.PAUSED)
+
+        for _ in range(state.attempts_remaining):
+            if not lock.renew(token):
+                return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+            session: BrowserSession | None = None
+            try:
+                session = browser_factory()
+                report = session.login(settings.credentials)
+            except Exception:
+                if session is not None:
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+                return _record_transient_error(
+                    lock, token, store, sender, attempts_used=attempts_used
+                )
+
+            if report.outcome is LoginOutcome.AUTHENTICATED:
+                authenticated_session = session
+                break
+
+            try:
+                session.close()
+            except Exception:
+                pass
+
+            if report.outcome is LoginOutcome.CAPTCHA_BLOCKED:
+                return WorkerResult(
+                    WorkerStatus.CAPTCHA_BLOCKED,
+                    attempts_used=attempts_used,
+                )
+            if report.outcome is LoginOutcome.TRANSIENT_ERROR:
+                return _record_transient_error(
+                    lock, token, store, sender, attempts_used=attempts_used
+                )
+            if report.outcome is not LoginOutcome.REJECTED:
+                return _record_transient_error(
+                    lock, token, store, sender, attempts_used=attempts_used
+                )
+
+            attempts_used += 1
+            owned, transition = lock.update_state(
+                token,
+                store,
+                lambda current: (current.record_auth_failure(), current.auth_paused),
+            )
+            if not owned:
+                return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+            notify, paused = transition
+            if paused:
+                if not lock.renew(token):
+                    return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+                if notify:
+                    try:
+                        sender.send(reauth_email())
+                    except Exception:
+                        return WorkerResult(
+                            WorkerStatus.AUTH_PAUSED,
+                            attempts_used=attempts_used,
+                        )
+                return WorkerResult(
+                    WorkerStatus.AUTH_PAUSED,
+                    attempts_used=attempts_used,
+                    notification_sent=bool(notify),
+                )
+
+        if authenticated_session is None:
+            return WorkerResult(WorkerStatus.TRANSIENT_ERROR, attempts_used=attempts_used)
+
+        try:
+            if not lock.renew(token):
+                return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+            slots = _fingerprinted_slots(
+                authenticated_session.read_slots(settings.service_id, settings.specialty_id)
+            )
+        except Exception:
+            return _record_transient_error(
+                lock, token, store, sender, attempts_used=attempts_used
+            )
+
+        fingerprints = [slot.fingerprint for slot in slots]
+        unseen_fingerprints = set(store.load().unseen(fingerprints))
+        unseen_slots = [slot for slot in slots if slot.fingerprint in unseen_fingerprints]
+        if not unseen_slots:
+            owned, _ = lock.update_state(token, store, lambda current: current.record_success())
+            if not owned:
+                return WorkerResult(
+                    WorkerStatus.LEASE_LOST,
+                    attempts_used=attempts_used,
+                    slots_seen=len(slots),
+                )
+            status = WorkerStatus.NO_SLOTS if not slots else WorkerStatus.AUTHENTICATED
+            return WorkerResult(status, attempts_used=attempts_used, slots_seen=len(slots))
+
+        if not lock.renew(token):
+            return WorkerResult(
+                WorkerStatus.LEASE_LOST,
+                attempts_used=attempts_used,
+                slots_seen=len(slots),
+            )
+        try:
+            sender.send(availability_email(unseen_slots))
+        except Exception:
+            return _record_transient_error(
+                lock, token, store, sender, attempts_used=attempts_used
+            )
+        if not lock.renew(token):
+            return WorkerResult(
+                WorkerStatus.LEASE_LOST,
+                attempts_used=attempts_used,
+                slots_seen=len(slots),
+            )
+        owned, _ = lock.update_state(
+            token,
+            store,
+            lambda current: (current.mark_notified([slot.fingerprint for slot in unseen_slots]), current.record_success()),
+        )
+        if not owned:
+            return WorkerResult(
+                WorkerStatus.LEASE_LOST,
+                attempts_used=attempts_used,
+                slots_seen=len(slots),
+            )
+        return WorkerResult(
+            WorkerStatus.SLOTS_NOTIFIED,
+            attempts_used=attempts_used,
+            slots_seen=len(slots),
+            notification_sent=True,
+        )
+    finally:
+        if authenticated_session is not None:
+            try:
+                authenticated_session.close()
+            except Exception:
+                pass
+        lock.release(token)

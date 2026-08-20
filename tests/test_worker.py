@@ -1,0 +1,209 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from edus_monitor.browser import LoginOutcome, LoginReport
+from edus_monitor.config import Credentials, WorkerSettings
+from edus_monitor.model import Slot, slot_fingerprint
+from edus_monitor.state import MonitorState, StateLock, StateStore
+from edus_monitor.worker import WorkerStatus, run_once
+
+
+class FakeSession:
+    def __init__(self, report, slots=None, on_read=None):
+        self.report = report
+        self.slots = [] if slots is None else slots
+        self.on_read = on_read
+        self.login_calls = []
+        self.read_calls = []
+        self.close_calls = 0
+
+    def login(self, credentials):
+        self.login_calls.append(credentials)
+        return self.report
+
+    def read_slots(self, service_id, specialty_id):
+        self.read_calls.append((service_id, specialty_id))
+        if self.on_read is not None:
+            self.on_read()
+        return self.slots
+
+    def close(self):
+        self.close_calls += 1
+
+
+class FakeBrowserFactory:
+    def __init__(self, sessions):
+        self.sessions = list(sessions)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.sessions.pop(0)
+
+
+class RecordingSender:
+    def __init__(self):
+        self.messages = []
+
+    def send(self, email):
+        self.messages.append(email)
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.state_path = Path(self.temp_dir.name) / "state.json"
+        self.settings = WorkerSettings(
+            state_path=self.state_path,
+            credentials=Credentials("fixture-cedula", "fixture-clave"),
+        )
+        self.store = StateStore(self.state_path)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_busy_lease_exits_before_browser_creation(self):
+        lock = StateLock(self.state_path)
+        self.assertIsNotNone(lock.acquire())
+        factory = FakeBrowserFactory([])
+        sender = RecordingSender()
+
+        result = run_once(self.settings, factory, sender)
+
+        self.assertEqual(result.status, WorkerStatus.BUSY)
+        self.assertEqual(factory.calls, 0)
+        self.assertEqual(sender.messages, [])
+
+    def test_paused_state_is_an_absolute_wall(self):
+        self.store.save(MonitorState(auth_failures=3, auth_paused=True, auth_notice_sent=True))
+        factory = FakeBrowserFactory([])
+        sender = RecordingSender()
+
+        result = run_once(self.settings, factory, sender)
+
+        self.assertEqual(result.status, WorkerStatus.PAUSED)
+        self.assertEqual(factory.calls, 0)
+        self.assertEqual(sender.messages, [])
+
+    def test_successful_login_queries_odontology_without_reservation(self):
+        session = FakeSession(LoginReport(LoginOutcome.AUTHENTICATED))
+        factory = FakeBrowserFactory([session])
+
+        result = run_once(self.settings, factory, RecordingSender())
+
+        self.assertEqual(result.status, WorkerStatus.NO_SLOTS)
+        self.assertEqual(session.read_calls, [("27", "27055")])
+        self.assertFalse(hasattr(session, "reserve"))
+        self.assertEqual(session.close_calls, 1)
+
+    def test_first_and_second_rejections_retry_with_fresh_sessions(self):
+        first = FakeSession(LoginReport(LoginOutcome.REJECTED))
+        second = FakeSession(LoginReport(LoginOutcome.REJECTED))
+        third = FakeSession(LoginReport(LoginOutcome.AUTHENTICATED))
+        factory = FakeBrowserFactory([first, second, third])
+
+        result = run_once(self.settings, factory, RecordingSender())
+
+        self.assertEqual(result.status, WorkerStatus.NO_SLOTS)
+        self.assertEqual(factory.calls, 3)
+        self.assertEqual([session.close_calls for session in (first, second, third)], [1, 1, 1])
+        self.assertEqual(self.store.load().auth_failures, 0)
+
+    def test_third_rejection_pauses_and_sends_one_sanitized_notice(self):
+        sessions = [FakeSession(LoginReport(LoginOutcome.REJECTED)) for _ in range(3)]
+        factory = FakeBrowserFactory(sessions)
+        sender = RecordingSender()
+
+        result = run_once(self.settings, factory, sender)
+
+        self.assertEqual(result.status, WorkerStatus.AUTH_PAUSED)
+        self.assertEqual(result.attempts_used, 3)
+        self.assertTrue(result.notification_sent)
+        self.assertTrue(self.store.load().auth_paused)
+        self.assertEqual(len(sender.messages), 1)
+        content = sender.messages[0].subject + sender.messages[0].body
+        for sensitive in (
+            "fixture-cedula",
+            "fixture-clave",
+            "captcha-challenge-fixture",
+            "patient-fixture",
+        ):
+            self.assertNotIn(sensitive, content)
+
+    def test_captcha_blocks_without_consuming_auth_attempt(self):
+        session = FakeSession(LoginReport(LoginOutcome.CAPTCHA_BLOCKED))
+
+        result = run_once(self.settings, FakeBrowserFactory([session]), RecordingSender())
+
+        self.assertEqual(result.status, WorkerStatus.CAPTCHA_BLOCKED)
+        self.assertEqual(result.attempts_used, 0)
+        self.assertEqual(self.store.load().auth_failures, 0)
+        self.assertEqual(session.close_calls, 1)
+
+    def test_transient_browser_failure_does_not_consume_auth_attempt(self):
+        session = FakeSession(LoginReport(LoginOutcome.TRANSIENT_ERROR))
+
+        result = run_once(self.settings, FakeBrowserFactory([session]), RecordingSender())
+
+        self.assertEqual(result.status, WorkerStatus.TRANSIENT_ERROR)
+        self.assertEqual(result.attempts_used, 0)
+        state = self.store.load()
+        self.assertEqual(state.auth_failures, 0)
+        self.assertEqual(state.consecutive_errors, 1)
+
+    def test_only_explicit_rejection_consumes_auth_attempt(self):
+        class UnclassifiedReport:
+            outcome = "unclassified"
+
+        result = run_once(
+            self.settings,
+            FakeBrowserFactory([FakeSession(UnclassifiedReport())]),
+            RecordingSender(),
+        )
+
+        self.assertEqual(result.status, WorkerStatus.TRANSIENT_ERROR)
+        self.assertEqual(self.store.load().auth_failures, 0)
+
+    def test_lost_lease_stops_before_next_state_or_email_mutation(self):
+        now = [1_000.0]
+        slot = self._slot()
+        session = FakeSession(LoginReport(LoginOutcome.AUTHENTICATED), [slot], lambda: now.__setitem__(0, 2_801.0))
+        sender = RecordingSender()
+
+        with patch(
+            "edus_monitor.worker.StateLock",
+            side_effect=lambda path: StateLock(path, clock=lambda: now[0]),
+        ):
+            result = run_once(self.settings, FakeBrowserFactory([session]), sender)
+
+        self.assertEqual(result.status, WorkerStatus.LEASE_LOST)
+        self.assertEqual(sender.messages, [])
+        self.assertEqual(self.store.load(), MonitorState())
+
+    def test_unseen_synthetic_slot_is_emailed_and_marked_by_hash_only(self):
+        slot = self._slot()
+        sender = RecordingSender()
+
+        result = run_once(
+            self.settings,
+            FakeBrowserFactory([FakeSession(LoginReport(LoginOutcome.AUTHENTICATED), [slot])]),
+            sender,
+        )
+
+        self.assertEqual(result.status, WorkerStatus.SLOTS_NOTIFIED)
+        self.assertEqual(result.slots_seen, 1)
+        self.assertTrue(result.notification_sent)
+        self.assertEqual(len(sender.messages), 1)
+        state = self.store.load()
+        self.assertEqual(state.notified, {slot.fingerprint})
+        payload = self.state_path.read_text(encoding="utf-8")
+        self.assertIn(slot.fingerprint, payload)
+        for patient_value in (slot.date, slot.time, slot.clinic, slot.professional):
+            self.assertNotIn(patient_value, payload)
+
+    @staticmethod
+    def _slot():
+        date, time, clinic, professional = ("21/08/2026", "06:30", "Clínica de prueba", "Profesional de prueba")
+        return Slot(date, time, clinic, professional, slot_fingerprint(date, time, clinic, professional))
