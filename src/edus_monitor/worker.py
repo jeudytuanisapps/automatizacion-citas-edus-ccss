@@ -45,6 +45,8 @@ def _record_transient_error(
     *,
     attempts_used: int,
 ) -> WorkerResult:
+    if not lock.renew(token):
+        return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
     owned, notify = lock.update_state(token, store, lambda state: state.record_error())
     if not owned:
         return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
@@ -55,7 +57,7 @@ def _record_transient_error(
     try:
         sender.send(error_email("transient browser failure"))
     except Exception:
-        pass
+        return WorkerResult(WorkerStatus.TRANSIENT_ERROR, attempts_used=attempts_used)
     return WorkerResult(
         WorkerStatus.TRANSIENT_ERROR,
         attempts_used=attempts_used,
@@ -142,6 +144,8 @@ def run_once(
                 )
 
             attempts_used += 1
+            if not lock.renew(token):
+                return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
             owned, transition = lock.update_state(
                 token,
                 store,
@@ -170,6 +174,12 @@ def run_once(
         if authenticated_session is None:
             return WorkerResult(WorkerStatus.TRANSIENT_ERROR, attempts_used=attempts_used)
 
+        if not lock.renew(token):
+            return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+        owned, _ = lock.update_state(token, store, lambda current: current.record_success())
+        if not owned:
+            return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+
         try:
             if not lock.renew(token):
                 return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
@@ -181,10 +191,24 @@ def run_once(
                 lock, token, store, sender, attempts_used=attempts_used
             )
 
-        fingerprints = [slot.fingerprint for slot in slots]
+        unique_slots = []
+        seen_fingerprints = set()
+        for slot in slots:
+            if slot.fingerprint not in seen_fingerprints:
+                seen_fingerprints.add(slot.fingerprint)
+                unique_slots.append(slot)
+        fingerprints = [slot.fingerprint for slot in unique_slots]
         unseen_fingerprints = set(store.load().unseen(fingerprints))
-        unseen_slots = [slot for slot in slots if slot.fingerprint in unseen_fingerprints]
+        unseen_slots = [
+            slot for slot in unique_slots if slot.fingerprint in unseen_fingerprints
+        ]
         if not unseen_slots:
+            if not lock.renew(token):
+                return WorkerResult(
+                    WorkerStatus.LEASE_LOST,
+                    attempts_used=attempts_used,
+                    slots_seen=len(slots),
+                )
             owned, _ = lock.update_state(token, store, lambda current: current.record_success())
             if not owned:
                 return WorkerResult(
@@ -216,7 +240,10 @@ def run_once(
         owned, _ = lock.update_state(
             token,
             store,
-            lambda current: (current.mark_notified([slot.fingerprint for slot in unseen_slots]), current.record_success()),
+            lambda current: (
+                current.mark_notified([slot.fingerprint for slot in unseen_slots]),
+                current.record_success(),
+            ),
         )
         if not owned:
             return WorkerResult(

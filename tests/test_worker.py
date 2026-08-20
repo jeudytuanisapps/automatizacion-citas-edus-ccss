@@ -11,10 +11,11 @@ from edus_monitor.worker import WorkerStatus, run_once
 
 
 class FakeSession:
-    def __init__(self, report, slots=None, on_read=None):
+    def __init__(self, report, slots=None, on_read=None, read_error=None):
         self.report = report
         self.slots = [] if slots is None else slots
         self.on_read = on_read
+        self.read_error = read_error
         self.login_calls = []
         self.read_calls = []
         self.close_calls = 0
@@ -27,6 +28,8 @@ class FakeSession:
         self.read_calls.append((service_id, specialty_id))
         if self.on_read is not None:
             self.on_read()
+        if self.read_error is not None:
+            raise self.read_error
         return self.slots
 
     def close(self):
@@ -49,6 +52,12 @@ class RecordingSender:
 
     def send(self, email):
         self.messages.append(email)
+
+
+class FailingSender(RecordingSender):
+    def send(self, email):
+        super().send(email)
+        raise RuntimeError("mail transport unavailable")
 
 
 class WorkerTests(unittest.TestCase):
@@ -153,6 +162,109 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(state.auth_failures, 0)
         self.assertEqual(state.consecutive_errors, 1)
 
+    def test_successful_login_resets_partial_auth_failures_before_read_failure(self):
+        self.store.save(MonitorState(auth_failures=2))
+        read_failure = FakeSession(
+            LoginReport(LoginOutcome.AUTHENTICATED),
+            read_error=RuntimeError("browser read failure"),
+        )
+
+        first_result = run_once(
+            self.settings,
+            FakeBrowserFactory([read_failure]),
+            RecordingSender(),
+        )
+        later_result = run_once(
+            self.settings,
+            FakeBrowserFactory(
+                [
+                    FakeSession(LoginReport(LoginOutcome.REJECTED)),
+                    FakeSession(LoginReport(LoginOutcome.CAPTCHA_BLOCKED)),
+                ]
+            ),
+            RecordingSender(),
+        )
+
+        self.assertEqual(first_result.status, WorkerStatus.TRANSIENT_ERROR)
+        self.assertEqual(later_result.status, WorkerStatus.CAPTCHA_BLOCKED)
+        state = self.store.load()
+        self.assertEqual(state.auth_failures, 1)
+        self.assertFalse(state.auth_paused)
+
+    def test_lost_lease_before_transient_mutation_leaves_state_unchanged(self):
+        with patch(
+            "edus_monitor.worker.StateLock",
+            side_effect=self._failing_renewal_factory(2),
+        ):
+            result = run_once(
+                self.settings,
+                FakeBrowserFactory([FakeSession(LoginReport(LoginOutcome.TRANSIENT_ERROR))]),
+                RecordingSender(),
+            )
+
+        self.assertEqual(result.status, WorkerStatus.LEASE_LOST)
+        self.assertEqual(self.store.load(), MonitorState())
+
+    def test_lost_lease_before_rejection_mutation_does_not_consume_attempt(self):
+        with patch(
+            "edus_monitor.worker.StateLock",
+            side_effect=self._failing_renewal_factory(2),
+        ):
+            result = run_once(
+                self.settings,
+                FakeBrowserFactory([FakeSession(LoginReport(LoginOutcome.REJECTED))]),
+                RecordingSender(),
+            )
+
+        self.assertEqual(result.status, WorkerStatus.LEASE_LOST)
+        self.assertEqual(self.store.load(), MonitorState())
+
+    def test_lost_lease_before_no_slot_success_mutation_preserves_auth_failure(self):
+        self.store.save(MonitorState(auth_failures=1))
+
+        with patch(
+            "edus_monitor.worker.StateLock",
+            side_effect=self._failing_renewal_factory(4),
+        ):
+            result = run_once(
+                self.settings,
+                FakeBrowserFactory([FakeSession(LoginReport(LoginOutcome.AUTHENTICATED))]),
+                RecordingSender(),
+            )
+
+        self.assertEqual(result.status, WorkerStatus.LEASE_LOST)
+        self.assertEqual(self.store.load().auth_failures, 0)
+
+    def test_failed_generic_error_email_is_not_reported_as_sent(self):
+        self.store.save(MonitorState(consecutive_errors=2))
+        sender = FailingSender()
+
+        result = run_once(
+            self.settings,
+            FakeBrowserFactory([FakeSession(LoginReport(LoginOutcome.TRANSIENT_ERROR))]),
+            sender,
+        )
+
+        self.assertEqual(result.status, WorkerStatus.TRANSIENT_ERROR)
+        self.assertFalse(result.notification_sent)
+        self.assertEqual(len(sender.messages), 1)
+
+    def test_duplicate_slots_in_one_scan_are_emailed_once(self):
+        slot = self._slot()
+        sender = RecordingSender()
+
+        result = run_once(
+            self.settings,
+            FakeBrowserFactory(
+                [FakeSession(LoginReport(LoginOutcome.AUTHENTICATED), [slot, slot])]
+            ),
+            sender,
+        )
+
+        self.assertEqual(result.status, WorkerStatus.SLOTS_NOTIFIED)
+        self.assertEqual(sender.messages[0].body.count(slot.date), 1)
+        self.assertEqual(self.store.load().notified, {slot.fingerprint})
+
     def test_only_explicit_rejection_consumes_auth_attempt(self):
         class UnclassifiedReport:
             outcome = "unclassified"
@@ -207,3 +319,21 @@ class WorkerTests(unittest.TestCase):
     def _slot():
         date, time, clinic, professional = ("21/08/2026", "06:30", "Clínica de prueba", "Profesional de prueba")
         return Slot(date, time, clinic, professional, slot_fingerprint(date, time, clinic, professional))
+
+    def _failing_renewal_factory(self, fail_on_call):
+        renewal_calls = [0]
+
+        def make_lock(path):
+            lock = StateLock(path)
+            renew = lock.renew
+
+            def failing_renewal(token):
+                renewal_calls[0] += 1
+                if renewal_calls[0] == fail_on_call:
+                    return False
+                return renew(token)
+
+            lock.renew = failing_renewal
+            return lock
+
+        return make_lock

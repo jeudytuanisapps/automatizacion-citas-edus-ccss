@@ -38,3 +38,29 @@ and no execution path invokes a reservation operation. Availability emails
 deliberately contain only appointment availability fields rendered by the
 existing privacy-reviewed notification function; persisted state contains
 only fingerprints and monitor counters.
+
+## Review Fixes (Round 1)
+
+- Authentication success now calls `record_success()` through a freshly
+  renewed, token-fenced state update before `read_slots()`. Consequently, a
+  later availability-read failure cannot preserve partial authentication
+  rejections and turn the next explicit rejection into a false circuit pause.
+- Added a fresh `renew()` before transient-error updates, rejected-login
+  updates, authenticated-success updates, and zero-slot-success updates. Each
+  renewal failure returns `LEASE_LOST` without performing the following state
+  mutation. Email sends retain their preceding renewal checks.
+- Generic error-email delivery failures now return `notification_sent=False`.
+- A pass deduplicates equal recomputed fingerprints before rendering the
+  availability email, so duplicated adapter rows generate one notification
+  entry and one persisted fingerprint.
+
+## Review-Fix Tests
+
+- Added regressions for successful login followed by read failure and a later
+  rejection, lease loss immediately before transient/rejection/zero-slot
+  mutations, failed generic-error email delivery, and duplicate slots in one
+  scan.
+- Focused command: `$env:PYTHONPATH='src'; python -m unittest tests.test_worker tests.test_notifications -v`
+  - Result: 21 tests passed.
+- Full command: `$env:PYTHONPATH='src'; python -m unittest discover -s tests -v`
+  - Result: 87 tests passed.
