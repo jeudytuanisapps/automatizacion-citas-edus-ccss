@@ -56,6 +56,18 @@ class CliTests(unittest.TestCase):
         self.assertTrue(self.call("auth-required")[1]["notify"])
         self.assertFalse(self.call("auth-required")[1]["notify"])
 
+    def test_auth_required_reports_busy_owner_without_mutating(self):
+        token = self.call("acquire")[1]["token"]
+        self.assertEqual(self.call("auth-required")[1], {"updated": False})
+        self.assertTrue(self.call("release", token)[1]["released"])
+
+    def test_scheduled_mutators_require_tokens(self):
+        for command, extra in (("mark", [FINGERPRINT_A]), ("success", []), ("error", [])):
+            with self.subTest(command=command):
+                code, response = self.call(command, *extra)
+                self.assertEqual(code, 2)
+                self.assertEqual(response, {"error": "lease token required"})
+
     def test_auth_failures_open_circuit_on_third_rejection(self):
         self.assertEqual(
             self.call("auth-status")[1],

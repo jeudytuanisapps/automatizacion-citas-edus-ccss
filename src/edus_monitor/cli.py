@@ -83,16 +83,25 @@ def main(argv=None, stdout=None) -> int:
             response = {"resumed": False}
         else:
             try:
-                state = store.load()
-                state.resume_auth()
-                store.save(state)
-                response = {"resumed": True}
+                owned, _ = lock.update_state(
+                    token, store, lambda state: state.resume_auth()
+                )
+                response = {"resumed": owned}
             finally:
                 lock.release(token)
     elif args.command == "auth-required":
-        state = store.load()
-        response = {"notify": state.mark_auth_required()}
-        store.save(state)
+        lock = StateLock(args.state)
+        token = lock.acquire()
+        if token is None:
+            response = {"updated": False}
+        else:
+            try:
+                owned, notify = lock.update_state(
+                    token, store, lambda state: state.mark_auth_required()
+                )
+                response = {"notify": notify} if owned else {"updated": False}
+            finally:
+                lock.release(token)
     elif args.command == "success":
         owned, _ = StateLock(args.state).update_state(
             args.token, store, lambda state: state.record_success()
