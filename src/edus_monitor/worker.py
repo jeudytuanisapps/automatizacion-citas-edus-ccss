@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from typing import Protocol
 
 from .browser import BrowserFactory, BrowserSession, LoginOutcome
-from .config import WorkerSettings
+from .config import ConfigurationError, WorkerSettings
 from .model import Slot, slot_fingerprint
 from .notifications import Email, availability_email, error_email, reauth_email
 from .state import StateLock, StateStore
@@ -35,6 +40,63 @@ class WorkerResult:
     attempts_used: int = 0
     slots_seen: int = 0
     notification_sent: bool = False
+
+
+def parser() -> argparse.ArgumentParser:
+    """Build the one-shot worker command parser."""
+    result = argparse.ArgumentParser()
+    result.add_argument("--once", action="store_true", required=True)
+    result.add_argument(
+        "--state",
+        type=Path,
+        default=Path(os.environ.get("EDUS_MONITOR_STATE", ".edus-monitor-state.json")),
+    )
+    display = result.add_mutually_exclusive_group()
+    display.add_argument("--headless", action="store_const", const=True, dest="headless")
+    display.add_argument("--headed", action="store_const", const=False, dest="headless")
+    result.set_defaults(headless=None)
+    return result
+
+
+def _host_email_sender() -> EmailSender:
+    """Resolve the host-provided email boundary without inventing a transport."""
+    raise ConfigurationError("a host EmailSender integration is required")
+
+
+def _build_browser_factory(settings: WorkerSettings) -> BrowserFactory:
+    """Import the optional browser adapter only for an actual worker pass."""
+    from .playwright_browser import PlaywrightBrowserFactory
+
+    return PlaywrightBrowserFactory(settings.official_url, headless=settings.headless)
+
+
+def _write_status(stdout, status: str) -> None:
+    stdout.write(json.dumps({"status": status}) + "\n")
+
+
+def main(argv=None, stdout=None, *, sender: EmailSender | None = None) -> int:
+    """Run exactly one privacy-safe availability pass and emit sanitized JSON."""
+    args = parser().parse_args(argv)
+    stdout = stdout or sys.stdout
+    try:
+        settings = WorkerSettings.from_environment()
+        settings = replace(settings, state_path=args.state)
+        if args.headless is not None:
+            settings = replace(settings, headless=args.headless)
+        active_sender = sender or _host_email_sender()
+        browser_factory = _build_browser_factory(settings)
+    except (ConfigurationError, ValueError):
+        _write_status(stdout, "configuration_error")
+        return 2
+
+    try:
+        result = run_once(settings, browser_factory, active_sender)
+    except Exception:
+        _write_status(stdout, "worker_error")
+        return 1
+
+    _write_status(stdout, result.status.value)
+    return 1 if result.status is WorkerStatus.TRANSIENT_ERROR else 0
 
 
 def _record_transient_error(
@@ -264,3 +326,7 @@ def run_once(
             except Exception:
                 pass
         lock.release(token)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

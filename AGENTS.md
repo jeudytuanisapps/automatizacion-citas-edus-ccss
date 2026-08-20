@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-Python code lives in `src/edus_monitor/`. `schedule.py` defines the Costa Rica monitoring windows, `state.py` persists hash-only notification state, `notifications.py` renders privacy-safe email content, and `cli.py` exposes state transitions. Unit tests mirror those modules under `tests/`. Operational instructions belong in `EDUS-Monitor-Runbook.md`; `EDUS-Citas-Automation-Guide.md` remains the general EDUS skill, while `README.md` provides project-level onboarding. Design records and implementation plans are under `docs/superpowers/`.
+Python code lives in `src/edus_monitor/`. `worker.py` exposes the one-shot monitor entry point, `state.py` persists hash-only notification state, `notifications.py` renders privacy-safe email content, and `cli.py` exposes state transitions. Unit tests mirror those modules under `tests/`. Operational instructions belong in `EDUS-Monitor-Runbook.md`; `EDUS-Citas-Automation-Guide.md` documents the read-only safety boundary, while `README.md` provides project-level onboarding. Design records and implementation plans are under `docs/superpowers/`.
 
 ## Build, Test, and Development Commands
 
@@ -30,4 +30,4 @@ History uses short imperative subjects such as `Add EDUS monitoring schedule gua
 
 ## Security & Configuration
 
-Keep `EDUS_CEDULA` and `EDUS_CLAVE` only in the ignored `.env`. Login and CAPTCHA recognition are automatic. After three confirmed login rejections, `auth_paused` blocks the entire scheduled job until the user explicitly runs `python -m edus_monitor.cli resume-auth`; generic network or browser failures do not consume those attempts. Only the final appointment reservation requires user confirmation.
+Keep `EDUS_CEDULA` and `EDUS_CLAVE` only in the ignored `.env`. Invoke the monitor only as `python -m edus_monitor.worker --once [--state PATH] [--headless|--headed]`; Windows Task Scheduler runs it every **30 minutes**, **24/7**, with overlap disabled. CAPTCHA safety boundary: **detect and stop this pass without exposing the challenge.** Never capture, solve, fill, or submit it. After three confirmed login rejections, `auth_paused` blocks the entire scheduled job until the user explicitly runs `python -m edus_monitor.cli resume-auth`; generic network or browser failures do not consume those attempts. The monitor never selects, confirms, or books an appointment. Email delivery remains a host-provided `EmailSender` integration; do not add SMTP or Gmail credentials to this repository.

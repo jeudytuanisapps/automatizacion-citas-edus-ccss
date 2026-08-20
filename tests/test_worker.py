@@ -1,13 +1,18 @@
+from io import StringIO
+import os
+from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from edus_monitor.browser import LoginOutcome, LoginReport
 from edus_monitor.config import Credentials, WorkerSettings
 from edus_monitor.model import Slot, slot_fingerprint
 from edus_monitor.state import MonitorState, StateLock, StateStore
-from edus_monitor.worker import WorkerStatus, run_once
+from edus_monitor import worker
+from edus_monitor.worker import WorkerResult, WorkerStatus, run_once
 
 
 class FakeSession:
@@ -72,6 +77,92 @@ class WorkerTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_main_runs_one_headless_pass_with_explicit_state(self):
+        sender = RecordingSender()
+        browser_factory = object()
+        stdout = StringIO()
+        with (
+            patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
+            patch.object(worker, "_host_email_sender", return_value=sender),
+            patch.object(worker, "_build_browser_factory", return_value=browser_factory),
+            patch.object(
+                worker,
+                "run_once",
+                return_value=WorkerResult(WorkerStatus.NO_SLOTS),
+            ) as run_once_mock,
+        ):
+            exit_code = worker.main(
+                ["--once", "--state", "C:/temp/edus.json", "--headless"], stdout
+            )
+
+        expected_settings = WorkerSettings(
+            state_path=Path("C:/temp/edus.json"),
+            credentials=self.settings.credentials,
+            headless=True,
+        )
+        self.assertEqual(exit_code, 0)
+        run_once_mock.assert_called_once_with(expected_settings, browser_factory, sender)
+        self.assertEqual(stdout.getvalue(), '{"status": "no_slots"}\n')
+
+    def test_main_fails_closed_when_host_email_sender_is_unconfigured(self):
+        stdout = StringIO()
+        with (
+            patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
+            patch.object(
+                worker,
+                "_host_email_sender",
+                side_effect=ValueError("host sender is not configured"),
+            ),
+            patch.object(worker, "run_once") as run_once_mock,
+        ):
+            exit_code = worker.main(["--once"], stdout)
+
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(stdout.getvalue(), '{"status": "configuration_error"}\n')
+        run_once_mock.assert_not_called()
+
+    def test_python_module_entry_point_returns_sanitized_configuration_status(self):
+        environment = os.environ.copy()
+        environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        environment.pop("EDUS_CEDULA", None)
+        environment.pop("EDUS_CLAVE", None)
+
+        completed = subprocess.run(
+            [sys.executable, "-m", "edus_monitor.worker", "--once"],
+            capture_output=True,
+            check=False,
+            env=environment,
+            text=True,
+        )
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertEqual(completed.stdout, '{"status": "configuration_error"}\n')
+        self.assertEqual(completed.stderr, "")
+
+    def test_operational_docs_use_24_hour_one_shot_captcha_boundary(self):
+        root = Path(__file__).resolve().parents[1]
+        runbook = (root / "EDUS-Monitor-Runbook.md").read_text(encoding="utf-8")
+        guide = (root / "EDUS-Citas-Automation-Guide.md").read_text(encoding="utf-8")
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+        combined = "\n".join((runbook, guide, readme, agents)).casefold()
+
+        self.assertIn("30 minutes", runbook)
+        self.assertIn("24/7", runbook)
+        self.assertIn("--once", runbook)
+        self.assertIn("detect and stop this pass without exposing the challenge", combined)
+        for retired_instruction in (
+            "05:00",
+            "08:00",
+            "22:00",
+            "captcha submission",
+            "submit captcha",
+            "solve captcha",
+            "cada 5 minutos",
+            "every 5m",
+        ):
+            self.assertNotIn(retired_instruction, combined)
 
     def test_busy_lease_exits_before_browser_creation(self):
         lock = StateLock(self.state_path)
