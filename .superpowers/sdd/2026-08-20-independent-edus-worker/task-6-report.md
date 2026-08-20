@@ -33,3 +33,11 @@
 ## Concern / operational handoff
 
 The repository intentionally cannot deliver email by itself. Before enabling the scheduler, the host must install its approved `EmailSender` resolver/integration. Until then the standalone command intentionally fails closed with `configuration_error`; this avoids fictitious delivery and avoids introducing mail secrets.
+
+## Review Fix Round 1
+
+- Added the concrete, host-owned `EDUS_EMAIL_SENDER=package.module:factory` resolver path. It accepts only a public dotted Python module name and public factory identifier, imports the host-deployed module lazily, invokes a zero-argument factory, and requires a callable `send(Email)` method on its result.
+- Resolver input is validated before import. Missing, malformed, unavailable, non-callable, or invalid adapters become only the sanitized `configuration_error` status and prevent browser work.
+- Added a regression that injects a fake module factory and verifies that `main` resolves the sender and invokes `run_once` once. The existing missing-resolver regression continues to prove fail-closed behavior.
+- Changed all returned `WorkerStatus` values, including `transient_error`, to exit zero. Configuration failures and unexpected exceptions remain nonzero. Added a regression that covers every worker status.
+- Updated the runbook, guide, README, and repository instructions with the resolver contract and recoverable-exit behavior.

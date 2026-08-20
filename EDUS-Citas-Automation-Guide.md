@@ -36,7 +36,7 @@ python -m edus_monitor.worker --once --headless --state C:\secure-local\edus-mon
 
 ## Correo proporcionado por el host
 
-El código define la frontera `EmailSender`, pero no configura SMTP, Gmail, destinatarios ni credenciales de correo. El entorno anfitrión debe inyectar un remitente que entregue los objetos `Email` ya saneados. Si ese remitente no está configurado, el comando devuelve `configuration_error`; nunca se debe simular una entrega.
+El código define la frontera `EmailSender`, pero no configura SMTP, Gmail, destinatarios ni credenciales de correo. El entorno anfitrión debe desplegar su adaptador aprobado y definir `EDUS_EMAIL_SENDER=package.module:factory`; la fábrica sin argumentos devuelve un remitente con `send(Email)`. Si falta, es inválida o no puede cargarse, el comando devuelve `configuration_error`; nunca se debe simular una entrega.
 
 ## Programación en Windows
 
@@ -52,4 +52,4 @@ Entregue las variables de entorno y la integración de correo desde la cuenta de
 - `no_slots`: no hay disponibilidad nueva.
 - `slots_notified`: el remitente del host aceptó una notificación de disponibilidad nueva.
 
-Los errores transitorios no consumen intentos de autenticación. Cualquier estado o correo evita credenciales, contenido de retos, datos del paciente y detalles de la cita fuera del mensaje de disponibilidad entregado por el host.
+Los errores transitorios no consumen intentos de autenticación y devuelven código cero porque son recuperables. Solo fallas de configuración o errores inesperados no recuperables devuelven código distinto de cero. Cualquier estado o correo evita credenciales, contenido de retos, datos del paciente y detalles de la cita fuera del mensaje de disponibilidad entregado por el host.

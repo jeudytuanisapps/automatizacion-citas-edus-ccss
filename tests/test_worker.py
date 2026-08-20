@@ -4,8 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from edus_monitor.browser import LoginOutcome, LoginReport
 from edus_monitor.config import Credentials, WorkerSettings
@@ -122,6 +123,52 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), '{"status": "configuration_error"}\n')
         run_once_mock.assert_not_called()
 
+    def test_main_resolves_host_email_sender_factory_from_environment(self):
+        sender = RecordingSender()
+        sender_factory = Mock(return_value=sender)
+        browser_factory = object()
+        stdout = StringIO()
+        with (
+            patch.dict(os.environ, {"EDUS_EMAIL_SENDER": "host_mail:create_sender"}),
+            patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
+            patch.object(
+                worker,
+                "import_module",
+                return_value=SimpleNamespace(create_sender=sender_factory),
+            ) as import_module_mock,
+            patch.object(worker, "_build_browser_factory", return_value=browser_factory),
+            patch.object(
+                worker,
+                "run_once",
+                return_value=WorkerResult(WorkerStatus.NO_SLOTS),
+            ) as run_once_mock,
+        ):
+            exit_code = worker.main(
+                ["--once", "--state", str(self.settings.state_path)], stdout
+            )
+
+        self.assertEqual(exit_code, 0)
+        import_module_mock.assert_called_once_with("host_mail")
+        sender_factory.assert_called_once_with()
+        run_once_mock.assert_called_once_with(self.settings, browser_factory, sender)
+        self.assertEqual(stdout.getvalue(), '{"status": "no_slots"}\n')
+
+    def test_main_returns_zero_for_recoverable_worker_statuses(self):
+        sender = RecordingSender()
+        with (
+            patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
+            patch.object(worker, "_host_email_sender", return_value=sender),
+            patch.object(worker, "_build_browser_factory", return_value=object()),
+        ):
+            for status in WorkerStatus:
+                with self.subTest(status=status):
+                    with patch.object(
+                        worker,
+                        "run_once",
+                        return_value=WorkerResult(status),
+                    ):
+                        self.assertEqual(worker.main(["--once"], StringIO()), 0)
+
     def test_python_module_entry_point_returns_sanitized_configuration_status(self):
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
@@ -152,6 +199,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("24/7", runbook)
         self.assertIn("--once", runbook)
         self.assertIn("detect and stop this pass without exposing the challenge", combined)
+        self.assertIn("recoverable transient failures return zero", combined)
         for retired_instruction in (
             "05:00",
             "08:00",

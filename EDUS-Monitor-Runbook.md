@@ -12,7 +12,9 @@
 
 `run_once` accepts an `EmailSender` supplied by the host. This repository intentionally contains no SMTP, Gmail, recipient, or mail credential configuration. The host integration must send the already-rendered privacy-safe `Email` object and must not expose its delivery configuration to the worker.
 
-The standalone command fails closed with `{"status": "configuration_error"}` until that host resolver is configured. Do not replace it with a no-op sender or add mail credentials to the repository.
+Set `EDUS_EMAIL_SENDER` to the host-deployed, zero-argument factory path `package.module:factory`. The parser accepts only public Python identifiers in the dotted module path and factory name. The factory must return an object with a callable `send(Email)` method. It is the approved host adapter that may use the connected Gmail integration; do not replace it with a no-op sender or add mail credentials to the repository.
+
+The standalone command fails closed with `{"status": "configuration_error"}` when this setting is absent, malformed, unavailable, or invalid.
 
 ## Windows Task Scheduler
 
@@ -26,7 +28,7 @@ Create one task under the account that owns the local secrets and host email int
    -m edus_monitor.worker --once --headless --state C:\secure-local\edus-monitor-state.json
    ```
 
-   Set **Start in** to the repository root. Provision `PYTHONPATH=src`, `EDUS_CEDULA`, `EDUS_CLAVE`, and the host `EmailSender` integration through the task account or its approved secret mechanism. Do not echo secrets in the action, command line, output, or logs.
+   Set **Start in** to the repository root. Provision `PYTHONPATH=src`, `EDUS_CEDULA`, `EDUS_CLAVE`, and `EDUS_EMAIL_SENDER=package.module:factory` through the task account or its approved secret mechanism. Do not echo secrets in the action, command line, output, or logs.
 4. The command emits one sanitized JSON status line and exits. It never sleeps or starts a scheduling loop.
 
 The state path is local and ignored. It stores hash-only notification state; its adjacent lease files store only an opaque token and expiry. Do not log or copy the token.
@@ -35,7 +37,7 @@ The state path is local and ignored. It stores hash-only notification state; its
 
 Each invocation runs `python -m edus_monitor.worker --once` exactly once. The worker uses a fresh Playwright session, reads only service `27` and specialty `27055`, deduplicates by fingerprint, and sends a notification only through the host boundary for unseen availability.
 
-`busy`, `paused`, `auth_paused`, `no_slots`, `captcha_blocked`, and completed read-only passes are normal scheduler outcomes. A transient or unrecoverable worker failure is nonzero and its JSON status contains no credentials, challenge data, patient data, slot data, or lease token.
+`busy`, `paused`, `auth_paused`, `no_slots`, `captcha_blocked`, `transient_error`, and completed read-only passes are normal scheduler outcomes. Recoverable transient failures return zero. Only configuration failures and unexpected unrecoverable worker errors are nonzero; JSON status contains no credentials, challenge data, patient data, slot data, or lease token.
 
 ## Authentication and CAPTCHA
 

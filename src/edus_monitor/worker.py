@@ -6,8 +6,9 @@ import os
 import sys
 from dataclasses import dataclass, replace
 from enum import Enum
+from importlib import import_module
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 
 from .browser import BrowserFactory, BrowserSession, LoginOutcome
 from .config import ConfigurationError, WorkerSettings
@@ -58,9 +59,35 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def _host_email_sender() -> EmailSender:
-    """Resolve the host-provided email boundary without inventing a transport."""
-    raise ConfigurationError("a host EmailSender integration is required")
+def _host_email_sender(environ: Mapping[str, str] | None = None) -> EmailSender:
+    """Resolve a host-owned sender factory without handling mail credentials."""
+    values = os.environ if environ is None else environ
+    configured_factory = values.get("EDUS_EMAIL_SENDER", "").strip()
+    module_name, separator, factory_name = configured_factory.partition(":")
+    if not separator or not _valid_factory_path(module_name, factory_name):
+        raise ConfigurationError("a valid host EmailSender factory is required")
+    try:
+        factory = getattr(import_module(module_name), factory_name)
+        sender = factory()
+        send = getattr(sender, "send")
+    except Exception:
+        raise ConfigurationError("host EmailSender integration is unavailable") from None
+    if not callable(factory) or not callable(send):
+        raise ConfigurationError("host EmailSender integration is invalid")
+    return sender
+
+
+def _valid_factory_path(module_name: str, factory_name: str) -> bool:
+    return bool(
+        module_name
+        and factory_name
+        and all(
+            part.isidentifier() and not part.startswith("_")
+            for part in module_name.split(".")
+        )
+        and factory_name.isidentifier()
+        and not factory_name.startswith("_")
+    )
 
 
 def _build_browser_factory(settings: WorkerSettings) -> BrowserFactory:
@@ -83,7 +110,7 @@ def main(argv=None, stdout=None, *, sender: EmailSender | None = None) -> int:
         settings = replace(settings, state_path=args.state)
         if args.headless is not None:
             settings = replace(settings, headless=args.headless)
-        active_sender = sender or _host_email_sender()
+        active_sender = sender if sender is not None else _host_email_sender()
         browser_factory = _build_browser_factory(settings)
     except (ConfigurationError, ValueError):
         _write_status(stdout, "configuration_error")
@@ -96,7 +123,7 @@ def main(argv=None, stdout=None, *, sender: EmailSender | None = None) -> int:
         return 1
 
     _write_status(stdout, result.status.value)
-    return 1 if result.status is WorkerStatus.TRANSIENT_ERROR else 0
+    return 0
 
 
 def _record_transient_error(

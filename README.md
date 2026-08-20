@@ -21,7 +21,7 @@ $env:PYTHONPATH='src'
 python -m edus_monitor.worker --once --headless --state C:\secure-local\edus-monitor-state.json
 ```
 
-It produces only sanitized JSON status. The repository supplies the `EmailSender` interface, not an SMTP or Gmail configuration; a host must provide that integration. Without it, the command exits with `configuration_error` and does not run the browser.
+It produces only sanitized JSON status. The repository supplies the `EmailSender` interface, not an SMTP or Gmail configuration; the host supplies `EDUS_EMAIL_SENDER=package.module:factory`, a zero-argument factory returning an object with `send(Email)`. Without a valid, loadable host factory, the command exits with `configuration_error` and does not run the browser. Recoverable transient statuses exit zero; only configuration and unexpected unrecoverable errors are nonzero.
 
 CAPTCHA safety boundary: **detect and stop this pass without exposing the challenge.** The worker does not capture, solve, fill, or submit a CAPTCHA. After three confirmed login rejections, `auth_paused` is an absolute wall; an authorized user must run `$env:PYTHONPATH='src'; python -m edus_monitor.cli resume-auth` to reset it.
 
