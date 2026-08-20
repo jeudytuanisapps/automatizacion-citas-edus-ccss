@@ -88,6 +88,7 @@ class FakePage:
         authenticated=False,
         availability_rows=None,
         authenticate_after_wait=False,
+        reject_after_waits=None,
         goto_error=None,
         availability_error=None,
     ):
@@ -99,6 +100,8 @@ class FakePage:
         self.url = "/inicio" if authenticated else "/eduscitasweb/"
         self.availability_rows = availability_rows
         self.authenticate_after_wait = authenticate_after_wait
+        self.reject_after_waits = reject_after_waits
+        self.wait_count = 0
         self.goto_error = goto_error
         self.availability_error = availability_error
 
@@ -109,9 +112,12 @@ class FakePage:
 
     def wait_for_timeout(self, milliseconds):
         self.log.append(f"wait:{milliseconds}")
+        self.wait_count += 1
         if self.authenticate_after_wait:
             self.authenticated = True
             self.url = "/inicio"
+        if self.reject_after_waits == self.wait_count:
+            self.rejection = True
 
     def locator(self, selector):
         return FakeLocator(
@@ -298,6 +304,18 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertEqual(report.outcome, LoginOutcome.AUTHENTICATED)
         self.assertIn("click:button:Ingresar", page.log)
         self.assertIn("wait:100", page.log)
+
+    def test_login_classifies_rejection_that_appears_at_wait_deadline(self):
+        page = FakePage(reject_after_waits=50)
+        launcher = FakeLauncher(FakePlaywright(FakeChromium(FakeBrowser(FakeContext(page)))))
+        session = PlaywrightBrowserFactory(
+            OFFICIAL_URL, playwright_loader=lambda: launcher
+        )()
+
+        report = session.login(Credentials("123456789", "not-a-real-password"))
+
+        self.assertEqual(report.outcome, LoginOutcome.REJECTED)
+        self.assertEqual(page.wait_count, 50)
 
     def test_factory_rejects_non_official_url(self):
         with self.assertRaises(ValueError):

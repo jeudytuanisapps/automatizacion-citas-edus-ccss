@@ -42,3 +42,15 @@
 - Focused suite: `python -m unittest tests.test_playwright_browser -v` — 15 tests passed.
 - Full suite: `python -m unittest discover -s tests -v` — 70 tests passed.
 - `git diff --check` — clean.
+
+## Round 2 review fix
+
+- Added a final sanitized classification immediately after the fiftieth 100 ms wait. A rejection or authenticated route that becomes visible exactly at the five-second deadline is now returned as its actual outcome rather than `TRANSIENT_ERROR`.
+- Added a deadline regression using a fake page that exposes the explicit rejection marker only after the fiftieth wait.
+
+## Round 2 validation
+
+- Red phase: the deadline regression failed with `TRANSIENT_ERROR` before the final check was added.
+- Focused suite: `python -m unittest tests.test_playwright_browser -v` — 16 tests passed.
+- Full suite: `python -m unittest discover -s tests -v` — 71 tests passed.
+- `git diff --check` — clean.

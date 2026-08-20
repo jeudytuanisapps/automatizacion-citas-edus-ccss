@@ -68,7 +68,7 @@ def wait_for_login_result(page) -> LoginReport:
         if report.outcome is not LoginOutcome.TRANSIENT_ERROR:
             return report
         page.wait_for_timeout(LOGIN_STATUS_WAIT_MILLISECONDS)
-    return LoginReport(LoginOutcome.TRANSIENT_ERROR)
+    return classify_login_page(page)
 
 
 class PlaywrightBrowserSession:
