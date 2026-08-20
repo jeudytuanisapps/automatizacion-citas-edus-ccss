@@ -69,3 +69,6 @@
   detailed red/green evidence is in `final-fix-report.md`.
 - No live EDUS, Gmail, CAPTCHA, credential submission, slot selection, hold,
   confirmation, or reservation action was performed.
+- Final whole-branch review: findings fixed in `41c9176`; scoped re-review
+  approved with no new Critical or Important breakage. Residual concerns are
+  Minor and documented in `final-fix-report.md`.
