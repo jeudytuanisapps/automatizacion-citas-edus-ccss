@@ -55,15 +55,28 @@ class StateStoreTests(unittest.TestCase):
         self.assertTrue(state.record_auth_failure())
         self.assertTrue(state.auth_paused)
         self.assertEqual(state.attempts_remaining, 0)
+        self.assertFalse(state.auth_notice_sent)
 
         self.assertFalse(state.record_auth_failure())
         self.assertEqual(state.auth_failures, 3)
+
+    def test_pause_notice_is_acknowledged_only_after_delivery(self):
+        state = MonitorState(auth_failures=3, auth_paused=True)
+
+        self.assertTrue(state.acknowledge_auth_notice())
+        self.assertTrue(state.auth_notice_sent)
+        self.assertFalse(state.acknowledge_auth_notice())
+
+        closed = MonitorState()
+        self.assertFalse(closed.acknowledge_auth_notice())
+        self.assertFalse(closed.auth_notice_sent)
 
     def test_third_failure_notifies_even_when_legacy_notice_flag_is_set(self):
         state = MonitorState(auth_notice_sent=True)
         state.record_auth_failure()
         state.record_auth_failure()
         self.assertTrue(state.record_auth_failure())
+        self.assertFalse(state.auth_notice_sent)
 
     def test_resume_and_success_reset_auth_circuit(self):
         state = MonitorState()
@@ -86,10 +99,25 @@ class StateStoreTests(unittest.TestCase):
         self.assertEqual(state.auth_failures, 0)
         self.assertEqual(state.attempts_remaining, 3)
 
+    def test_auth_success_clears_partial_circuit_without_resetting_errors(self):
+        state = MonitorState(
+            auth_notice_sent=True,
+            auth_failures=2,
+            consecutive_errors=2,
+        )
+
+        state.record_auth_success()
+
+        self.assertEqual(state.auth_failures, 0)
+        self.assertFalse(state.auth_paused)
+        self.assertFalse(state.auth_notice_sent)
+        self.assertEqual(state.consecutive_errors, 2)
+
     def test_success_does_not_clear_paused_auth_circuit(self):
         state = MonitorState()
         for _ in range(3):
             state.record_auth_failure()
+        state.acknowledge_auth_notice()
 
         state.record_success()
 

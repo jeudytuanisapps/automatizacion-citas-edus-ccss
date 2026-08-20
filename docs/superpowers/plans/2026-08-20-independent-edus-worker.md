@@ -101,7 +101,7 @@ Expected: the new legacy-notice test fails because `record_auth_failure()` curre
 
 - [ ] **Step 3: Implement the minimal token-fenced mutation**
 
-In `StateLock`, add a generic `update_state()` using the existing `_advisory_mutex`, `_load_lease()`, `_token_matches()`, `StateStore.load()`, and `StateStore.save()`. Do not expose the token in state or logs. Change the third-failure transition to set `auth_paused` and `auth_notice_sent` and return `True` unconditionally for that newly opened circuit; the existing early return while already paused continues to suppress duplicates.
+In `StateLock`, add a generic `update_state()` using the existing `_advisory_mutex`, `_load_lease()`, `_token_matches()`, `StateStore.load()`, and `StateStore.save()`. Do not expose the token in state or logs. The final review correction makes the third-failure transition set `auth_paused=True` and leave `auth_notice_sent=False` as a pending-delivery bit. After a successful pause-notice delivery, acknowledge it only through a current-token `update_state()`; the existing early return while already paused suppresses further rejection transitions.
 
 In `cli.py`, add a `--token` option to `mark`, `auth-failed`, `success`, and `error`. Validate it at runtime so a missing token returns JSON `{"error": "lease token required"}` with exit code `2`, rather than exposing argparse text. Route each command through `StateLock.update_state()` and return JSON such as `{"updated": false}` when the token is stale. Preserve `auth-required` only as an explicitly documented compatibility command.
 
@@ -329,7 +329,7 @@ git commit -m "Add read-only Playwright EDUS adapter"
 - Produces `EmailSender` protocol with `send(email: Email) -> None`; production integration supplies the connected Gmail transport, while tests use an in-memory sender.
 - Produces `WorkerStatus` values `BUSY`, `PAUSED`, `AUTHENTICATED`, `AUTH_PAUSED`, `CAPTCHA_BLOCKED`, `NO_SLOTS`, `SLOTS_NOTIFIED`, `TRANSIENT_ERROR`, and `LEASE_LOST`.
 - Produces `WorkerResult(status: WorkerStatus, attempts_used: int = 0, slots_seen: int = 0, notification_sent: bool = False)`.
-- Produces `run_once(settings: WorkerSettings, browser_factory: BrowserFactory, sender: EmailSender) -> WorkerResult`.
+- Produces `run_once(settings: WorkerSettings, browser_factory: BrowserFactory, sender: EmailSender | None = None, *, sender_factory: Callable[[], EmailSender] | None = None) -> WorkerResult`; production passes a lazy host resolver so busy and acknowledged-paused runs do not invoke host factory code.
 
 - [ ] **Step 1: Write failing worker tests for every safety boundary**
 
@@ -369,9 +369,9 @@ try:
         # All circuit mutations use lock.update_state(token, store, callback).
 ~~~
 
-On `REJECTED`, mutate with `record_auth_failure()`, renew immediately before a third-failure email, send `reauth_email()` only when the mutation returns `notify=True`, and stop when `paused=True`. On `CAPTCHA_BLOCKED`, close the session and return without changing auth counters. On `TRANSIENT_ERROR`, use `record_error()` through the token-fenced mutation and return without consuming an auth attempt.
+On `REJECTED`, mutate with `record_auth_failure()`, renew immediately before a third-failure email, send `reauth_email()` only when the mutation returns `notify=True`, then renew and token-fence `acknowledge_auth_notice()`. Sender failure or lease loss leaves the notice pending for a paused/no-browser retry. On `CAPTCHA_BLOCKED`, close the session and return without changing auth counters. On `TRANSIENT_ERROR`, use `record_error()` through the token-fenced mutation and return without consuming an auth attempt.
 
-After authentication, renew before `read_slots()`, mutate `record_success()` only through the active token, and close the session in `finally`. Fingerprint slots in memory, send `availability_email(unseen_slots)` only after a successful renewal, then renew again before token-fenced `mark_notified()` and `record_success()`. A zero-slot pass records success and sends no email. No code path calls a reservation method.
+After authentication, renew before `read_slots()`, mutate `record_auth_success()` only through the active token, and close the session in `finally`. That transition clears partial authentication state without resetting `consecutive_errors`. Fingerprint slots in memory, send `availability_email(unseen_slots)` only after a successful renewal, then renew again before token-fenced `mark_notified()` and full-pass `record_success()`. A zero-slot or already-seen-slot pass records full success and sends no email. No code path calls a reservation method.
 
 - [ ] **Step 4: Add sanitized notification behavior and run focused tests**
 
@@ -421,7 +421,7 @@ Expected: the worker parser and new documentation wording are missing.
 
 - [ ] **Step 3: Implement the one-shot entry point**
 
-Parse `--once` as required, `--state` with the environment default, and mutually exclusive `--headless`/`--headed` flags. Load settings without printing credentials. Construct `PlaywrightBrowserFactory` lazily and use the host-provided `EmailSender` integration; return exit code `0` for `BUSY`, `PAUSED`, `NO_SLOTS`, `CAPTCHA_BLOCKED`, or successful read-only passes, and a nonzero code only for configuration or unrecoverable worker errors. Emit only sanitized JSON status.
+Parse `--once` as required, `--state` with the environment default, and mutually exclusive `--headless`/`--headed` flags. Load settings without printing credentials. Construct `PlaywrightBrowserFactory` lazily and pass the host `EmailSender` resolver into `run_once()` without invoking it; lease acquisition and the acknowledged pause wall precede resolution. Return exit code `0` for `BUSY`, `PAUSED`, `NO_SLOTS`, `CAPTCHA_BLOCKED`, or successful read-only passes, and a nonzero code only for configuration or unrecoverable worker errors. Emit only sanitized JSON status.
 
 - [ ] **Step 4: Rewrite operational docs**
 
@@ -461,7 +461,7 @@ Expected: all tests pass, no test contacts EDUS, and the suite emits no credenti
 
 - [ ] **Step 2: Run the deterministic end-to-end fake-browser trial**
 
-Use `run_once()` with a scripted fake that returns authenticated, one synthetic Odontología General slot, and a `RecordingSender`. Assert the sender receives only `[CITA EDUS] PRUEBA` content to `gilbertmg@gmail.com`, the state contains only the five approved keys and a SHA-256 fingerprint, and no reservation call exists. Run a second pass with the same slot and assert no duplicate email.
+Use `run_once()` with a scripted fake that returns authenticated, one synthetic Odontología General slot, and a `RecordingSender`. Assert the production renderer sends `[CITA EDUS] cupos de Odontología disponibles` through an `Email` whose fixed recipient is `gilbertmg@gmail.com`, the state contains only the five approved keys and a SHA-256 fingerprint, and no reservation call exists. Run a second pass with the same slot and assert no duplicate email. If `[CITA EDUS] PRUEBA` is used for separate harness evidence, construct and label it explicitly as a test-only fixture; do not attribute it to `availability_email()`.
 
 - [ ] **Step 3: Verify circuit and wall transitions from the disposable path**
 
@@ -480,4 +480,3 @@ git commit -m "Record independent worker verification"
 ~~~
 
 Do not commit `.env`, disposable state, browser traces, screenshots, cookies, or generated logs.
-

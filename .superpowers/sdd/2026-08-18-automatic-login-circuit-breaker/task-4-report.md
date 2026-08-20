@@ -17,7 +17,7 @@ With `PYTHONPATH=src` and `EDUS_MONITOR_STATE` set to the disposable path:
 
 ```text
 python -m unittest discover -s tests -v
-Ran 93 tests in 1.187s
+Ran 110 tests
 OK
 exit 0
 
@@ -35,14 +35,17 @@ tokens.
 ## 2. Deterministic fake-browser worker pass
 
 Two scripted authenticated passes used the same one-slot synthetic fixture and
-a recording sender configured for the approved recipient boundary. The first
-pass returned `slots_notified`; the second returned `authenticated` and did not
-send a duplicate notification.
+a recording sender. The first pass returned `slots_notified`; the second
+returned `authenticated` and did not send a duplicate notification.
 
-- Exactly one in-memory message was dispatched to the configured
-  `gilbertmg@gmail.com` test recipient boundary.
-- The scripted sender received exactly the sanitized test subject
-  `[CITA EDUS] PRUEBA` and a body stating that no appointment was reserved.
+- The production availability renderer produced exactly one in-memory message
+  with subject `[CITA EDUS] cupos de Odontología disponibles`; its `Email`
+  carried the fixed `gilbertmg@gmail.com` recipient and stated that no
+  appointment was reserved.
+- `[CITA EDUS] PRUEBA` was a separate in-memory test-harness fixture used by
+  the earlier deterministic handoff, not the production
+  `availability_email()` subject. This correction supersedes the earlier
+  ambiguous renderer claim. No harness email was delivered externally.
 - The persisted state had exactly the five approved keys:
   `notified`, `auth_notice_sent`, `auth_failures`, `auth_paused`, and
   `consecutive_errors`.
@@ -50,8 +53,6 @@ send a duplicate notification.
   were persisted.
 - The scripted browser-session interface had no reservation operation, and no
   reservation call occurred.
-
-The test label is an in-memory verification fixture; it did not deliver mail.
 
 ## 3. Circuit wall and explicit resume
 
@@ -62,15 +63,19 @@ outcomes produced this sanitized transition:
 auth_failures: 3
 auth_paused: true
 attempts_remaining: 0
-notify: true
+notice_pending: true
 pause_emails: 1
+notice_acknowledged: true
 ```
 
 The worker released its lease before the explicit `resume-auth` command. That
 command returned `resumed: true`; the resulting state had `auth_failures: 0`,
 `auth_paused: false`, and `attempts_remaining: 3`. The existing worker tests
-also verify that a pre-existing paused state performs no browser, availability,
-or sender action.
+also verify that a paused state with an acknowledged notice performs no
+browser, availability, sender-resolution, or sender action. A pending notice
+may retry only its sanitized pause email; sender failure or lease loss keeps
+that notice pending until delivery can be acknowledged under the current
+lease.
 
 Only the resolved state file and its adjacent `.lock` and `.lock.mutex` paths
 were considered for cleanup after first confirming they were below the resolved
@@ -84,11 +89,12 @@ timezone-aware time is eligible. The runbook specifies a 30-minute, 24/7
 Windows Task Scheduler trigger with overlap disabled; `run_once()` performs no
 sleep or scheduling loop.
 
-The worker commit range `3952cf5..e87727b` was checked against the existing
-per-task review packages and the final source/test boundaries. No Critical or
-Important finding is outstanding in the SDD ledger. A further reviewer
-dispatch was not performed because this Task 7 execution was explicitly
-constrained not to use subagents.
+The original worker range `3952cf5..e87727b` and the final fix wave from
+baseline `3bcf743` were checked against the source/test safety boundaries. The
+final review's Critical/Important findings have focused regressions and fixes;
+the detailed evidence is in the independent worker's `final-fix-report.md`.
+A further reviewer dispatch was not performed because this execution was
+explicitly constrained not to use subagents.
 
 No live-browser verification was attempted for this handoff. Consequently,
 this report does not claim a real EDUS login, CAPTCHA bypass or solution,

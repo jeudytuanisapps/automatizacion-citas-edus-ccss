@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from importlib import import_module
 from pathlib import Path
-from typing import Mapping, Protocol
+from typing import Callable, Mapping, Protocol
 
 from .browser import BrowserFactory, BrowserSession, LoginOutcome
 from .config import ConfigurationError, WorkerSettings
@@ -21,6 +21,9 @@ class EmailSender(Protocol):
     """Host-provided transport for already-rendered, privacy-safe emails."""
 
     def send(self, email: Email) -> None: ...
+
+
+EmailSenderFactory = Callable[[], EmailSender]
 
 
 class WorkerStatus(str, Enum):
@@ -110,14 +113,21 @@ def main(argv=None, stdout=None, *, sender: EmailSender | None = None) -> int:
         settings = replace(settings, state_path=args.state)
         if args.headless is not None:
             settings = replace(settings, headless=args.headless)
-        active_sender = sender if sender is not None else _host_email_sender()
         browser_factory = _build_browser_factory(settings)
     except (ConfigurationError, ValueError):
         _write_status(stdout, "configuration_error")
         return 2
 
+    sender_factory = (lambda: sender) if sender is not None else _host_email_sender
     try:
-        result = run_once(settings, browser_factory, active_sender)
+        result = run_once(
+            settings,
+            browser_factory,
+            sender_factory=sender_factory,
+        )
+    except (ConfigurationError, ValueError):
+        _write_status(stdout, "configuration_error")
+        return 2
     except Exception:
         _write_status(stdout, "worker_error")
         return 1
@@ -154,6 +164,44 @@ def _record_transient_error(
     )
 
 
+def _deliver_pending_auth_notice(
+    lock: StateLock,
+    token: str,
+    store: StateStore,
+    sender: EmailSender,
+    *,
+    attempts_used: int,
+) -> WorkerResult:
+    if not lock.renew(token):
+        return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
+    try:
+        sender.send(reauth_email())
+    except Exception:
+        return WorkerResult(WorkerStatus.AUTH_PAUSED, attempts_used=attempts_used)
+    if not lock.renew(token):
+        return WorkerResult(
+            WorkerStatus.LEASE_LOST,
+            attempts_used=attempts_used,
+            notification_sent=True,
+        )
+    owned, _ = lock.update_state(
+        token,
+        store,
+        lambda state: state.acknowledge_auth_notice(),
+    )
+    if not owned:
+        return WorkerResult(
+            WorkerStatus.LEASE_LOST,
+            attempts_used=attempts_used,
+            notification_sent=True,
+        )
+    return WorkerResult(
+        WorkerStatus.AUTH_PAUSED,
+        attempts_used=attempts_used,
+        notification_sent=True,
+    )
+
+
 def _fingerprinted_slots(slots: list[Slot]) -> list[Slot]:
     """Recompute fingerprints rather than trusting data returned by an adapter."""
     return [
@@ -176,9 +224,13 @@ def _fingerprinted_slots(slots: list[Slot]) -> list[Slot]:
 def run_once(
     settings: WorkerSettings,
     browser_factory: BrowserFactory,
-    sender: EmailSender,
+    sender: EmailSender | None = None,
+    *,
+    sender_factory: EmailSenderFactory | None = None,
 ) -> WorkerResult:
     """Perform one read-only, lease-protected EDUS availability pass."""
+    if sender is not None and sender_factory is not None:
+        raise ValueError("provide an EmailSender or EmailSender factory, not both")
     store = StateStore(settings.state_path)
     lock = StateLock(settings.state_path)
     token = lock.acquire()
@@ -190,7 +242,18 @@ def run_once(
     try:
         state = store.load()
         if state.auth_paused:
-            return WorkerResult(WorkerStatus.PAUSED)
+            if state.auth_notice_sent:
+                return WorkerResult(WorkerStatus.PAUSED)
+            active_sender = _resolve_sender(sender, sender_factory)
+            return _deliver_pending_auth_notice(
+                lock,
+                token,
+                store,
+                active_sender,
+                attempts_used=attempts_used,
+            )
+
+        active_sender = _resolve_sender(sender, sender_factory)
 
         for _ in range(state.attempts_remaining):
             if not lock.renew(token):
@@ -206,7 +269,7 @@ def run_once(
                     except Exception:
                         pass
                 return _record_transient_error(
-                    lock, token, store, sender, attempts_used=attempts_used
+                    lock, token, store, active_sender, attempts_used=attempts_used
                 )
 
             if report.outcome is LoginOutcome.AUTHENTICATED:
@@ -225,11 +288,11 @@ def run_once(
                 )
             if report.outcome is LoginOutcome.TRANSIENT_ERROR:
                 return _record_transient_error(
-                    lock, token, store, sender, attempts_used=attempts_used
+                    lock, token, store, active_sender, attempts_used=attempts_used
                 )
             if report.outcome is not LoginOutcome.REJECTED:
                 return _record_transient_error(
-                    lock, token, store, sender, attempts_used=attempts_used
+                    lock, token, store, active_sender, attempts_used=attempts_used
                 )
 
             attempts_used += 1
@@ -244,20 +307,17 @@ def run_once(
                 return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
             notify, paused = transition
             if paused:
-                if not lock.renew(token):
-                    return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
                 if notify:
-                    try:
-                        sender.send(reauth_email())
-                    except Exception:
-                        return WorkerResult(
-                            WorkerStatus.AUTH_PAUSED,
-                            attempts_used=attempts_used,
-                        )
+                    return _deliver_pending_auth_notice(
+                        lock,
+                        token,
+                        store,
+                        active_sender,
+                        attempts_used=attempts_used,
+                    )
                 return WorkerResult(
                     WorkerStatus.AUTH_PAUSED,
                     attempts_used=attempts_used,
-                    notification_sent=bool(notify),
                 )
 
         if authenticated_session is None:
@@ -265,7 +325,11 @@ def run_once(
 
         if not lock.renew(token):
             return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
-        owned, _ = lock.update_state(token, store, lambda current: current.record_success())
+        owned, _ = lock.update_state(
+            token,
+            store,
+            lambda current: current.record_auth_success(),
+        )
         if not owned:
             return WorkerResult(WorkerStatus.LEASE_LOST, attempts_used=attempts_used)
 
@@ -277,7 +341,7 @@ def run_once(
             )
         except Exception:
             return _record_transient_error(
-                lock, token, store, sender, attempts_used=attempts_used
+                lock, token, store, active_sender, attempts_used=attempts_used
             )
 
         unique_slots = []
@@ -315,10 +379,10 @@ def run_once(
                 slots_seen=len(slots),
             )
         try:
-            sender.send(availability_email(unseen_slots))
+            active_sender.send(availability_email(unseen_slots))
         except Exception:
             return _record_transient_error(
-                lock, token, store, sender, attempts_used=attempts_used
+                lock, token, store, active_sender, attempts_used=attempts_used
             )
         if not lock.renew(token):
             return WorkerResult(
@@ -353,6 +417,17 @@ def run_once(
             except Exception:
                 pass
         lock.release(token)
+
+
+def _resolve_sender(
+    sender: EmailSender | None,
+    sender_factory: EmailSenderFactory | None,
+) -> EmailSender:
+    if sender is not None:
+        return sender
+    if sender_factory is None:
+        raise ConfigurationError("a host EmailSender factory is required")
+    return sender_factory()
 
 
 if __name__ == "__main__":

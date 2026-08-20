@@ -3,9 +3,9 @@
 ## Delivered
 
 - Added `python -m edus_monitor.worker --once [--state PATH] [--headless|--headed]`.
-- The entry point loads `WorkerSettings`, applies state/display overrides, builds the Playwright factory only for a real pass, invokes `run_once` exactly once, and emits only `{"status": "..."}`.
+- The entry point loads `WorkerSettings`, applies state/display overrides, builds a lazy Playwright factory, invokes `run_once` exactly once, and emits only `{"status": "..."}`.
 - Added a module execution guard so the documented `python -m` command is active.
-- Preserved the host-owned `EmailSender` boundary. No SMTP, Gmail, recipient, or mail credential implementation was added. A missing host resolver returns the sanitized `configuration_error` status before browser work.
+- Preserved the host-owned `EmailSender` boundary. Production `Email` values carry the fixed `gilbertmg@gmail.com` recipient; no SMTP, Gmail, configurable-recipient, or mail credential implementation was added. A missing host resolver on an active pass returns the sanitized `configuration_error` status before browser work.
 - Replaced windowed/watchdog and appointment-action guidance with the read-only 30-minute, 24/7, overlap-disabled Windows Task Scheduler procedure.
 - Documented the CAPTCHA rule verbatim: "detect and stop this pass without exposing the challenge." The documents prohibit capture, solving, filling, and submission.
 
@@ -41,3 +41,9 @@ The repository intentionally cannot deliver email by itself. Before enabling the
 - Added a regression that injects a fake module factory and verifies that `main` resolves the sender and invokes `run_once` once. The existing missing-resolver regression continues to prove fail-closed behavior.
 - Changed all returned `WorkerStatus` values, including `transient_error`, to exit zero. Configuration failures and unexpected exceptions remain nonzero. Added a regression that covers every worker status.
 - Updated the runbook, guide, README, and repository instructions with the resolver contract and recoverable-exit behavior.
+
+## Final review fix wave
+
+- `main()` now passes the host resolver into `run_once()` without invoking it. `run_once()` acquires the lease and checks the acknowledged pause wall first; `busy` and already-notified `paused` runs therefore execute no arbitrary host factory code.
+- Active runs and pending pause-notice retries still resolve the approved factory before browser work and fail closed with only `configuration_error` when the resolver is missing or invalid.
+- Focused regressions exercise real lease/state paths and prove the resolver remains untouched for both busy and acknowledged-paused runs.

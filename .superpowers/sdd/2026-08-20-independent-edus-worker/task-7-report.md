@@ -5,32 +5,41 @@ completed on 2026-08-20.
 
 ## Evidence
 
-- Full suite: `python -m unittest discover -s tests -v` ran 93 tests in
-  1.187 seconds, with exit code 0 and `OK`.
+- Full suite after the final review fix wave:
+  `python -m unittest discover -s tests -v` ran 110 tests with exit code 0
+  and `OK`.
 - Whitespace check: `git diff --check` exited 0 with no output.
 - Fake worker pass: first scripted authenticated pass was `slots_notified`;
   the repeat of the identical synthetic slot was `authenticated` without a
-  duplicate message. The in-memory sender received one `[CITA EDUS] PRUEBA`
-  test message through the configured `gilbertmg@gmail.com` recipient boundary.
+  duplicate message. The production availability renderer used
+  `[CITA EDUS] cupos de Odontología disponibles`, and its `Email` carried the
+  fixed `gilbertmg@gmail.com` recipient.
+- `[CITA EDUS] PRUEBA` was a separately constructed, in-memory test-harness
+  fixture from the earlier deterministic handoff, not a return value of the
+  production `availability_email()` renderer. This correction supersedes the
+  earlier ambiguous renderer claim; no harness message was delivered
+  externally.
 - State proof: the serialized state had only `notified`, `auth_notice_sent`,
   `auth_failures`, `auth_paused`, and `consecutive_errors`; it stored one
   SHA-256 fingerprint and no fixture fields. The fake browser had no
   reservation interface or reservation call.
-- Circuit proof: three scripted `REJECTED` outcomes resulted in failures 3,
-  paused true, attempts remaining 0, one pause email, and notify true.
-  Following lease release, `resume-auth` returned true and restored the budget
-  to three.
+- Circuit proof: three scripted `REJECTED` outcomes leave the pause notice
+  pending, then one successful delivery is acknowledged under the current
+  lease. Sender failure and lease loss preserve pending state for a
+  paused/no-browser retry; acknowledged pause state suppresses later sender
+  resolution. Following lease release, `resume-auth` restores the budget to
+  three.
 - Cleanup: the disposable state path was verified to be below the resolved
   system temporary directory. Its state and adjacent lock/mutex artifacts were
   removed; no disposable artifacts remain.
 
 ## Review and limitation
 
-The worker range `3952cf5..e87727b` was cross-checked with its completed
-per-task review packages and source/test safety boundaries. The SDD ledger has
-no outstanding Critical or Important findings. No additional reviewer was
-dispatched because this execution was explicitly restricted from using
-subagents.
+The final review findings against baseline `3bcf743` were reproduced with
+focused regressions and addressed in one local fix wave. The detailed red/green
+evidence and residual concerns are recorded in `final-fix-report.md`. No
+additional reviewer was dispatched because this execution was explicitly
+restricted from using subagents.
 
 No live browser, EDUS login, CAPTCHA content, Gmail delivery, or appointment
 action was exercised. This handoff makes no claim of a real login or CAPTCHA

@@ -21,9 +21,9 @@ $env:PYTHONPATH='src'
 python -m edus_monitor.worker --once --headless --state C:\secure-local\edus-monitor-state.json
 ```
 
-It produces only sanitized JSON status. The repository supplies the `EmailSender` interface, not an SMTP or Gmail configuration; the host supplies `EDUS_EMAIL_SENDER=package.module:factory`, a zero-argument factory returning an object with `send(Email)`. Without a valid, loadable host factory, the command exits with `configuration_error` and does not run the browser. Recoverable transient statuses exit zero; only configuration and unexpected unrecoverable errors are nonzero.
+It produces only sanitized JSON status. Every rendered `Email` has the fixed recipient `gilbertmg@gmail.com`; the repository supplies the `EmailSender` interface, not an SMTP, Gmail, or configurable-recipient setup. The host supplies `EDUS_EMAIL_SENDER=package.module:factory`, a zero-argument factory returning an object with `send(Email)`. The factory is resolved only after lease acquisition and the already-notified pause wall, so busy and fully paused passes do not execute host factory code. Without a valid, loadable host factory, an active pass exits with `configuration_error` before browser work. Recoverable transient statuses exit zero; only configuration and unexpected unrecoverable errors are nonzero.
 
-CAPTCHA safety boundary: **detect and stop this pass without exposing the challenge.** The worker does not capture, solve, fill, or submit a CAPTCHA. After three confirmed login rejections, `auth_paused` is an absolute wall; an authorized user must run `$env:PYTHONPATH='src'; python -m edus_monitor.cli resume-auth` to reset it.
+CAPTCHA safety boundary: **detect and stop this pass without exposing the challenge.** The worker does not capture, solve, fill, or submit a CAPTCHA. After three confirmed login rejections, `auth_paused` stops all browser and availability work. Only an undelivered pause notice may be retried; after its lease-fenced acknowledgement the state is an absolute sender wall. An authorized user must run `$env:PYTHONPATH='src'; python -m edus_monitor.cli resume-auth` to reset the circuit.
 
 ## Scheduler
 

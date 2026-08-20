@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Callable, Protocol
 from urllib.parse import urlparse
 
@@ -15,6 +16,29 @@ SERVICE_ID = "27"
 SPECIALTY_ID = "27055"
 LOGIN_STATUS_WAIT_ATTEMPTS = 50
 LOGIN_STATUS_WAIT_MILLISECONDS = 100
+LOGIN_ERROR_SELECTORS = (
+    '[role="alert"]:visible',
+    ".ui-messages-error-summary:visible",
+    ".ui-message-error-detail:visible",
+)
+LOGIN_REJECTION_PHRASES = frozenset(
+    {
+        "credenciales incorrectas",
+        "identificación o clave incorrecta",
+        "los datos de ingreso no son correctos",
+        "usuario o contraseña incorrectos",
+    }
+)
+EMPTY_AVAILABILITY_PHRASES = frozenset(
+    {
+        "no hay cupos disponibles",
+        "no se encontraron cupos disponibles",
+    }
+)
+AJAX_IDLE_EXPRESSION = """() => {
+    const queue = globalThis.PrimeFaces?.ajax?.Queue;
+    return !queue || queue.isEmpty();
+}"""
 
 
 class TransientBrowserError(RuntimeError):
@@ -25,15 +49,68 @@ class _PlaywrightLauncher(Protocol):
     def start(self): ...
 
 
-def _is_visible(locator) -> bool:
-    if locator.count() == 0:
+def _normalized_phrase(value: str) -> str:
+    return " ".join(str(value).split()).casefold().rstrip(".")
+
+
+def _is_official_origin(value: object) -> bool:
+    try:
+        route = urlparse(str(value))
+        port = route.port
+    except (TypeError, ValueError):
         return False
-    is_visible = getattr(locator, "is_visible", None)
-    return True if is_visible is None else bool(is_visible())
+    return bool(
+        route.scheme.casefold() == "https"
+        and route.hostname is not None
+        and route.hostname.casefold() == "edus.ccss.sa.cr"
+        and port in (None, 443)
+    )
 
 
-def _has_visible_text(page, marker: str) -> bool:
-    return _is_visible(page.get_by_text(marker))
+def _has_scoped_login_rejection(page) -> bool:
+    for selector in LOGIN_ERROR_SELECTORS:
+        locator = page.locator(selector)
+        if locator.count() == 0:
+            continue
+        for text in locator.all_inner_texts():
+            if _normalized_phrase(text) in LOGIN_REJECTION_PHRASES:
+                return True
+    return False
+
+
+def _normalized_header(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(value))
+    unaccented = "".join(
+        character
+        for character in decomposed
+        if not unicodedata.combining(character)
+    )
+    return " ".join(unaccented.split()).casefold()
+
+
+def _availability_columns(headers: list[str]) -> dict[str, int]:
+    aliases = {
+        "fecha": "date",
+        "hora": "time",
+        "consultorio": "clinic",
+        "funcionario": "professional",
+        "profesional": "professional",
+    }
+    columns = {}
+    for index, header in enumerate(headers):
+        field = aliases.get(_normalized_header(header))
+        if field is None:
+            continue
+        if field in columns:
+            raise ValueError("availability table contains duplicate slot headers")
+        columns[field] = index
+    if set(columns) != {"date", "time", "clinic", "professional"}:
+        raise ValueError("availability table is missing required slot headers")
+    return columns
+
+
+def _is_empty_availability_row(cells: list[str]) -> bool:
+    return len(cells) == 1 and _normalized_phrase(cells[0]) in EMPTY_AVAILABILITY_PHRASES
 
 
 def classify_exception(error: Exception) -> LoginReport:
@@ -45,13 +122,12 @@ def classify_exception(error: Exception) -> LoginReport:
 def classify_login_page(page) -> LoginReport:
     """Classify only CAPTCHA, status text, and the route; never read page content."""
     try:
+        if not _is_official_origin(page.url):
+            return LoginReport(LoginOutcome.TRANSIENT_ERROR)
         captcha = detect_captcha(page)
         if captcha.present:
             return LoginReport(LoginOutcome.CAPTCHA_BLOCKED, captcha)
-        if any(
-            _has_visible_text(page, marker)
-            for marker in ("credenciales", "incorrect", "rechazado")
-        ):
+        if _has_scoped_login_rejection(page):
             return LoginReport(LoginOutcome.REJECTED)
         route = urlparse(str(page.url)).path.casefold()
         if any(marker in route for marker in ("/inicio", "/menu", "/citas")):
@@ -83,9 +159,13 @@ class PlaywrightBrowserSession:
 
     def login(self, credentials: Credentials) -> LoginReport:
         try:
+            if not _is_official_origin(self._page.url):
+                return LoginReport(LoginOutcome.TRANSIENT_ERROR)
             captcha = detect_captcha(self._page)
             if captcha.present:
                 return LoginReport(LoginOutcome.CAPTCHA_BLOCKED, captcha)
+            if not _is_official_origin(self._page.url):
+                return LoginReport(LoginOutcome.TRANSIENT_ERROR)
             self._page.get_by_label("Identificación").fill(credentials.cedula)
             self._page.get_by_label("Clave").fill(credentials.clave)
             self._page.get_by_role("button", name="Ingresar").click()
@@ -98,16 +178,31 @@ class PlaywrightBrowserSession:
         if (service_id, specialty_id) != (SERVICE_ID, SPECIALTY_ID):
             raise ValueError("only service 27 and specialty 27055 may be read")
         try:
-            self._page.get_by_label("Servicio").select_option(service_id)
-            self._page.get_by_label("Especialidad").select_option(specialty_id)
+            service = self._page.get_by_label("Servicio")
+            specialty = self._page.get_by_label("Especialidad")
+            service.select_option(service_id)
+            specialty.locator(
+                f'option[value="{specialty_id}"]'
+            ).wait_for(state="attached")
+            specialty.select_option(specialty_id)
+            self._page.wait_for_function(AJAX_IDLE_EXPRESSION)
             table = self._page.get_by_role("table", name="Disponibilidad")
             table.wait_for(state="visible")
+            table.locator("tbody").wait_for(state="attached")
+            columns = _availability_columns(
+                table.locator("thead th").all_inner_texts()
+            )
             slots = []
             for row in table.locator("tbody tr").all():
                 cells = row.locator("td").all_inner_texts()
-                if len(cells) < 4:
-                    raise ValueError("availability row does not contain four cells")
-                date, time, clinic, professional = (cell.strip() for cell in cells[:4])
+                if _is_empty_availability_row(cells):
+                    continue
+                if len(cells) <= max(columns.values()):
+                    raise ValueError("availability row is missing required slot cells")
+                date = cells[columns["date"]].strip()
+                time = cells[columns["time"]].strip()
+                clinic = cells[columns["clinic"]].strip()
+                professional = cells[columns["professional"]].strip()
                 slots.append(
                     Slot(
                         date=date,
@@ -161,6 +256,8 @@ class PlaywrightBrowserFactory:
             context = browser.new_context()
             page = context.new_page()
             page.goto(self._url)
+            if not _is_official_origin(page.url):
+                raise TransientBrowserError("official EDUS navigation was not retained")
             return PlaywrightBrowserSession(page, context, browser, playwright)
         except Exception:
             _close_quietly(context, "close")

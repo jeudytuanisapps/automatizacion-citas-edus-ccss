@@ -36,7 +36,7 @@ python -m edus_monitor.worker --once --headless --state C:\secure-local\edus-mon
 
 ## Correo proporcionado por el host
 
-El código define la frontera `EmailSender`, pero no configura SMTP, Gmail, destinatarios ni credenciales de correo. El entorno anfitrión debe desplegar su adaptador aprobado y definir `EDUS_EMAIL_SENDER=package.module:factory`; la fábrica sin argumentos devuelve un remitente con `send(Email)`. Si falta, es inválida o no puede cargarse, el comando devuelve `configuration_error`; nunca se debe simular una entrega.
+Cada `Email` renderizado lleva el destinatario fijo `gilbertmg@gmail.com`; no existe una opción para configurarlo. El código no configura SMTP, Gmail ni credenciales de correo. El entorno anfitrión debe desplegar su adaptador aprobado y definir `EDUS_EMAIL_SENDER=package.module:factory`; la fábrica sin argumentos devuelve un remitente con `send(Email)`. La fábrica se resuelve solo después de adquirir el lease y comprobar la pared de pausa con aviso ya entregado, por lo que `busy` y ese estado `paused` no ejecutan código del host. Si falta, es inválida o no puede cargarse durante una pasada activa o un reintento de aviso pendiente, el comando devuelve `configuration_error`; nunca se debe simular una entrega.
 
 ## Programación en Windows
 
@@ -47,7 +47,7 @@ Entregue las variables de entorno y la integración de correo desde la cuenta de
 ## Resultados esperados
 
 - `busy`: otra pasada posee el lease; termina sin trabajo de navegador.
-- `paused` o `auth_paused`: no realiza login ni consulta disponibilidad.
+- `paused` o `auth_paused`: no realiza login ni consulta disponibilidad; un `auth_paused` con aviso pendiente puede reintentar únicamente ese correo y reconocer la entrega bajo el lease vigente.
 - `captcha_blocked`: detecta el reto y termina la pasada dentro del límite de seguridad.
 - `no_slots`: no hay disponibilidad nueva.
 - `slots_notified`: el remitente del host aceptó una notificación de disponibilidad nueva.

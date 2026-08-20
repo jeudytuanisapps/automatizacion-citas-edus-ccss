@@ -1,12 +1,16 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .model import Slot
+
+
+RECIPIENT = "gilbertmg@gmail.com"
 
 
 @dataclass(frozen=True, slots=True)
 class Email:
     subject: str
     body: str
+    recipient: str = field(default=RECIPIENT, init=False)
 
 
 def availability_email(slots: list[Slot]) -> Email:
@@ -24,7 +28,8 @@ def reauth_email() -> Email:
         "Mientras esté pausado no se intentará iniciar sesión ni se revisarán citas. "
         "Revise el acceso y, cuando autorice reanudar el job, ejecute "
         "`python -m edus_monitor.cli resume-auth`. "
-        "El siguiente login y el reconocimiento del CAPTCHA serán automáticos; no requieren su aprobación. "
+        "El siguiente intento de login será automático. Si aparece un CAPTCHA, "
+        "el monitor lo detectará y detendrá esa pasada sin exponer ni enviar el reto. "
         "No envíe su clave ni el CAPTCHA por correo.",
     )
 

@@ -110,6 +110,12 @@ class MonitorState:
         if self.auth_failures < 3:
             return False
         self.auth_paused = True
+        self.auth_notice_sent = False
+        return True
+
+    def acknowledge_auth_notice(self) -> bool:
+        if not self.auth_paused or self.auth_notice_sent:
+            return False
         self.auth_notice_sent = True
         return True
 
@@ -122,9 +128,12 @@ class MonitorState:
         self.consecutive_errors += 1
         return self.consecutive_errors == 3
 
-    def record_success(self) -> None:
+    def record_auth_success(self) -> None:
         if not self.auth_paused:
             self.resume_auth()
+
+    def record_success(self) -> None:
+        self.record_auth_success()
         self.consecutive_errors = 0
 
 

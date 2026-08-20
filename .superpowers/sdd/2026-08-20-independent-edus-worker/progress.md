@@ -45,3 +45,27 @@
 - [x] Task 7: Full verification and SDD handoff — commit `f236805`, final
   deterministic verification and ledger reconciliation complete; existing
   per-task review packages show no outstanding Critical or Important finding.
+
+## Final review fix wave
+
+- Baseline: `3bcf743`.
+- Execution: direct current branch, no worktree and no subagents, as explicitly
+  required for the final review wave.
+- [x] Split authentication success from completed-pass success so authenticated
+  read and sender failures accumulate in the generic-error circuit.
+- [x] Changed the third-rejection notice to pending state, added lease-fenced
+  post-delivery acknowledgement, and allowed only pending-notice retry through
+  the paused wall.
+- [x] Embedded the fixed `gilbertmg@gmail.com` recipient in every production
+  `Email` and corrected the historical `[CITA EDUS] PRUEBA` harness evidence.
+- [x] Enforced the official HTTPS origin after navigation, before credential
+  fill, and during authenticated-route classification.
+- [x] Scoped rejection detection to exact login-error alert/message phrases.
+- [x] Added dependent-option/AJAX waits and normalized header mapping for the
+  six-column and empty EDUS availability tables without slot/action clicks.
+- [x] Deferred host sender resolution until after lease acquisition and the
+  acknowledged pause wall; active invalid configuration remains fail-closed.
+- [x] Focused suites, the full 110-test suite, and `git diff --check` passed;
+  detailed red/green evidence is in `final-fix-report.md`.
+- No live EDUS, Gmail, CAPTCHA, credential submission, slot selection, hold,
+  confirmation, or reservation action was performed.

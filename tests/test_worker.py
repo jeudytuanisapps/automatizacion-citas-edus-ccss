@@ -66,6 +66,13 @@ class FailingSender(RecordingSender):
         raise RuntimeError("mail transport unavailable")
 
 
+class FailingAvailabilitySender(RecordingSender):
+    def send(self, email):
+        super().send(email)
+        if "cupos" in email.subject.casefold():
+            raise RuntimeError("availability mail transport unavailable")
+
+
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -85,7 +92,6 @@ class WorkerTests(unittest.TestCase):
         stdout = StringIO()
         with (
             patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
-            patch.object(worker, "_host_email_sender", return_value=sender),
             patch.object(worker, "_build_browser_factory", return_value=browser_factory),
             patch.object(
                 worker,
@@ -94,7 +100,9 @@ class WorkerTests(unittest.TestCase):
             ) as run_once_mock,
         ):
             exit_code = worker.main(
-                ["--once", "--state", "C:/temp/edus.json", "--headless"], stdout
+                ["--once", "--state", "C:/temp/edus.json", "--headless"],
+                stdout,
+                sender=sender,
             )
 
         expected_settings = WorkerSettings(
@@ -103,11 +111,17 @@ class WorkerTests(unittest.TestCase):
             headless=True,
         )
         self.assertEqual(exit_code, 0)
-        run_once_mock.assert_called_once_with(expected_settings, browser_factory, sender)
+        run_once_mock.assert_called_once()
+        called_settings, called_browser_factory = run_once_mock.call_args.args
+        sender_factory = run_once_mock.call_args.kwargs["sender_factory"]
+        self.assertEqual(called_settings, expected_settings)
+        self.assertIs(called_browser_factory, browser_factory)
+        self.assertIs(sender_factory(), sender)
         self.assertEqual(stdout.getvalue(), '{"status": "no_slots"}\n')
 
     def test_main_fails_closed_when_host_email_sender_is_unconfigured(self):
         stdout = StringIO()
+        browser_factory = FakeBrowserFactory([])
         with (
             patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
             patch.object(
@@ -115,18 +129,23 @@ class WorkerTests(unittest.TestCase):
                 "_host_email_sender",
                 side_effect=ValueError("host sender is not configured"),
             ),
-            patch.object(worker, "run_once") as run_once_mock,
+            patch.object(worker, "_build_browser_factory", return_value=browser_factory),
         ):
-            exit_code = worker.main(["--once"], stdout)
+            exit_code = worker.main(
+                ["--once", "--state", str(self.state_path)],
+                stdout,
+            )
 
         self.assertEqual(exit_code, 2)
         self.assertEqual(stdout.getvalue(), '{"status": "configuration_error"}\n')
-        run_once_mock.assert_not_called()
+        self.assertEqual(browser_factory.calls, 0)
 
     def test_main_resolves_host_email_sender_factory_from_environment(self):
         sender = RecordingSender()
         sender_factory = Mock(return_value=sender)
-        browser_factory = object()
+        browser_factory = FakeBrowserFactory(
+            [FakeSession(LoginReport(LoginOutcome.AUTHENTICATED))]
+        )
         stdout = StringIO()
         with (
             patch.dict(os.environ, {"EDUS_EMAIL_SENDER": "host_mail:create_sender"}),
@@ -137,11 +156,6 @@ class WorkerTests(unittest.TestCase):
                 return_value=SimpleNamespace(create_sender=sender_factory),
             ) as import_module_mock,
             patch.object(worker, "_build_browser_factory", return_value=browser_factory),
-            patch.object(
-                worker,
-                "run_once",
-                return_value=WorkerResult(WorkerStatus.NO_SLOTS),
-            ) as run_once_mock,
         ):
             exit_code = worker.main(
                 ["--once", "--state", str(self.settings.state_path)], stdout
@@ -150,14 +164,13 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         import_module_mock.assert_called_once_with("host_mail")
         sender_factory.assert_called_once_with()
-        run_once_mock.assert_called_once_with(self.settings, browser_factory, sender)
+        self.assertEqual(browser_factory.calls, 1)
         self.assertEqual(stdout.getvalue(), '{"status": "no_slots"}\n')
 
     def test_main_returns_zero_for_recoverable_worker_statuses(self):
         sender = RecordingSender()
         with (
             patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
-            patch.object(worker, "_host_email_sender", return_value=sender),
             patch.object(worker, "_build_browser_factory", return_value=object()),
         ):
             for status in WorkerStatus:
@@ -167,7 +180,56 @@ class WorkerTests(unittest.TestCase):
                         "run_once",
                         return_value=WorkerResult(status),
                     ):
-                        self.assertEqual(worker.main(["--once"], StringIO()), 0)
+                        self.assertEqual(
+                            worker.main(["--once"], StringIO(), sender=sender),
+                            0,
+                        )
+
+    def test_main_does_not_resolve_host_sender_for_busy_run(self):
+        self.assertIsNotNone(StateLock(self.state_path).acquire())
+        resolver = Mock(side_effect=AssertionError("resolver must stay untouched"))
+        browser_factory = FakeBrowserFactory([])
+        stdout = StringIO()
+        with (
+            patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
+            patch.object(worker, "_host_email_sender", resolver),
+            patch.object(worker, "_build_browser_factory", return_value=browser_factory),
+        ):
+            exit_code = worker.main(
+                ["--once", "--state", str(self.state_path)],
+                stdout,
+            )
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(stdout.getvalue(), '{"status": "busy"}\n')
+        resolver.assert_not_called()
+        self.assertEqual(browser_factory.calls, 0)
+
+    def test_main_does_not_resolve_host_sender_for_sent_pause_wall(self):
+        self.store.save(
+            MonitorState(
+                auth_failures=3,
+                auth_paused=True,
+                auth_notice_sent=True,
+            )
+        )
+        resolver = Mock(side_effect=AssertionError("resolver must stay untouched"))
+        browser_factory = FakeBrowserFactory([])
+        stdout = StringIO()
+        with (
+            patch.object(worker.WorkerSettings, "from_environment", return_value=self.settings),
+            patch.object(worker, "_host_email_sender", resolver),
+            patch.object(worker, "_build_browser_factory", return_value=browser_factory),
+        ):
+            exit_code = worker.main(
+                ["--once", "--state", str(self.state_path)],
+                stdout,
+            )
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(stdout.getvalue(), '{"status": "paused"}\n')
+        resolver.assert_not_called()
+        self.assertEqual(browser_factory.calls, 0)
 
     def test_python_module_entry_point_returns_sanitized_configuration_status(self):
         environment = os.environ.copy()
@@ -269,8 +331,11 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result.status, WorkerStatus.AUTH_PAUSED)
         self.assertEqual(result.attempts_used, 3)
         self.assertTrue(result.notification_sent)
-        self.assertTrue(self.store.load().auth_paused)
+        state = self.store.load()
+        self.assertTrue(state.auth_paused)
+        self.assertTrue(state.auth_notice_sent)
         self.assertEqual(len(sender.messages), 1)
+        self.assertEqual(sender.messages[0].recipient, "gilbertmg@gmail.com")
         content = sender.messages[0].subject + sender.messages[0].body
         for sensitive in (
             "fixture-cedula",
@@ -279,6 +344,85 @@ class WorkerTests(unittest.TestCase):
             "patient-fixture",
         ):
             self.assertNotIn(sensitive, content)
+
+        repeated = run_once(self.settings, FakeBrowserFactory([]), sender)
+
+        self.assertEqual(repeated.status, WorkerStatus.PAUSED)
+        self.assertEqual(len(sender.messages), 1)
+
+    def test_failed_pause_notice_stays_pending_and_retries_without_browser(self):
+        sessions = [FakeSession(LoginReport(LoginOutcome.REJECTED)) for _ in range(3)]
+        first_sender = FailingSender()
+
+        first = run_once(
+            self.settings,
+            FakeBrowserFactory(sessions),
+            first_sender,
+        )
+
+        self.assertEqual(first.status, WorkerStatus.AUTH_PAUSED)
+        self.assertFalse(first.notification_sent)
+        state = self.store.load()
+        self.assertTrue(state.auth_paused)
+        self.assertFalse(state.auth_notice_sent)
+
+        retry_factory = FakeBrowserFactory([])
+        retry_sender = RecordingSender()
+        retry = run_once(self.settings, retry_factory, retry_sender)
+
+        self.assertEqual(retry.status, WorkerStatus.AUTH_PAUSED)
+        self.assertTrue(retry.notification_sent)
+        self.assertEqual(retry_factory.calls, 0)
+        self.assertEqual(len(retry_sender.messages), 1)
+        self.assertEqual(retry_sender.messages[0].recipient, "gilbertmg@gmail.com")
+        self.assertTrue(self.store.load().auth_notice_sent)
+
+    def test_lost_lease_before_pause_notice_keeps_notice_pending_for_retry(self):
+        sessions = [FakeSession(LoginReport(LoginOutcome.REJECTED)) for _ in range(3)]
+        first_sender = RecordingSender()
+
+        with patch(
+            "edus_monitor.worker.StateLock",
+            side_effect=self._failing_renewal_factory(7),
+        ):
+            first = run_once(
+                self.settings,
+                FakeBrowserFactory(sessions),
+                first_sender,
+            )
+
+        self.assertEqual(first.status, WorkerStatus.LEASE_LOST)
+        self.assertEqual(first_sender.messages, [])
+        self.assertTrue(self.store.load().auth_paused)
+        self.assertFalse(self.store.load().auth_notice_sent)
+
+        retry_factory = FakeBrowserFactory([])
+        retry_sender = RecordingSender()
+        retry = run_once(self.settings, retry_factory, retry_sender)
+
+        self.assertEqual(retry.status, WorkerStatus.AUTH_PAUSED)
+        self.assertEqual(retry_factory.calls, 0)
+        self.assertEqual(len(retry_sender.messages), 1)
+        self.assertTrue(self.store.load().auth_notice_sent)
+
+    def test_lost_lease_after_pause_delivery_does_not_acknowledge_notice(self):
+        sessions = [FakeSession(LoginReport(LoginOutcome.REJECTED)) for _ in range(3)]
+        sender = RecordingSender()
+
+        with patch(
+            "edus_monitor.worker.StateLock",
+            side_effect=self._failing_renewal_factory(8),
+        ):
+            result = run_once(
+                self.settings,
+                FakeBrowserFactory(sessions),
+                sender,
+            )
+
+        self.assertEqual(result.status, WorkerStatus.LEASE_LOST)
+        self.assertTrue(result.notification_sent)
+        self.assertEqual(len(sender.messages), 1)
+        self.assertFalse(self.store.load().auth_notice_sent)
 
     def test_captcha_blocks_without_consuming_auth_attempt(self):
         session = FakeSession(LoginReport(LoginOutcome.CAPTCHA_BLOCKED))
@@ -300,6 +444,56 @@ class WorkerTests(unittest.TestCase):
         state = self.store.load()
         self.assertEqual(state.auth_failures, 0)
         self.assertEqual(state.consecutive_errors, 1)
+
+    def test_three_authenticated_read_failures_reach_generic_error_threshold(self):
+        sender = RecordingSender()
+
+        for _ in range(3):
+            result = run_once(
+                self.settings,
+                FakeBrowserFactory(
+                    [
+                        FakeSession(
+                            LoginReport(LoginOutcome.AUTHENTICATED),
+                            read_error=RuntimeError("browser read failure"),
+                        )
+                    ]
+                ),
+                sender,
+            )
+            self.assertEqual(result.status, WorkerStatus.TRANSIENT_ERROR)
+
+        self.assertEqual(self.store.load().consecutive_errors, 3)
+        self.assertEqual(len(sender.messages), 1)
+        self.assertIn("falló tres veces", sender.messages[0].subject)
+        self.assertEqual(sender.messages[0].recipient, "gilbertmg@gmail.com")
+
+    def test_three_availability_sender_failures_reach_generic_error_threshold(self):
+        slot = self._slot()
+        sender = FailingAvailabilitySender()
+
+        for _ in range(3):
+            result = run_once(
+                self.settings,
+                FakeBrowserFactory(
+                    [FakeSession(LoginReport(LoginOutcome.AUTHENTICATED), [slot])]
+                ),
+                sender,
+            )
+            self.assertEqual(result.status, WorkerStatus.TRANSIENT_ERROR)
+
+        self.assertEqual(self.store.load().consecutive_errors, 3)
+        self.assertEqual(len(sender.messages), 4)
+        self.assertEqual(
+            sum("falló tres veces" in message.subject for message in sender.messages),
+            1,
+        )
+        self.assertTrue(
+            all(
+                message.recipient == "gilbertmg@gmail.com"
+                for message in sender.messages
+            )
+        )
 
     def test_successful_login_resets_partial_auth_failures_before_read_failure(self):
         self.store.save(MonitorState(auth_failures=2))

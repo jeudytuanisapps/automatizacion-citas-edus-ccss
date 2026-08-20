@@ -13,11 +13,12 @@ from edus_monitor.playwright_browser import (
 
 
 class FakeLocator:
-    def __init__(self, page, name, *, count=1, visible=True):
+    def __init__(self, page, name, *, count=1, visible=True, texts=None):
         self.page = page
         self.name = name
         self._count = count
         self._visible = visible
+        self._texts = [] if texts is None else list(texts)
 
     def count(self):
         return self._count
@@ -41,7 +42,17 @@ class FakeLocator:
     def all(self):
         return []
 
+    def all_inner_texts(self):
+        return self._texts
+
     def locator(self, selector):
+        if self.name == "label:Especialidad" and selector.startswith("option[value="):
+            value = selector.split('"')[1]
+            return FakeLocator(
+                self.page,
+                f"option:Especialidad:{value}",
+                count=1 if value in self.page.specialty_options else 0,
+            )
         return FakeLocator(self.page, selector, count=0)
 
 
@@ -67,11 +78,21 @@ class FakeSlotRow:
 
 
 class FakeAvailabilityTable(FakeLocator):
-    def __init__(self, page, rows):
+    def __init__(self, page, headers, rows):
         super().__init__(page, "table:Disponibilidad")
+        self._headers = headers
         self._rows = [FakeSlotRow(row) for row in rows]
 
     def locator(self, selector):
+        if selector == "thead th":
+            return FakeLocator(
+                self.page,
+                "headers:Disponibilidad",
+                count=len(self._headers),
+                texts=self._headers,
+            )
+        if selector == "tbody":
+            return FakeLocator(self.page, "tbody:Disponibilidad")
         if selector != "tbody tr":
             raise AssertionError(f"unexpected table selector: {selector}")
         if self.page.availability_error is not None:
@@ -87,39 +108,75 @@ class FakePage:
         rejection=False,
         authenticated=False,
         availability_rows=None,
+        availability_headers=None,
         authenticate_after_wait=False,
         reject_after_waits=None,
         goto_error=None,
+        redirect_url=None,
         availability_error=None,
+        page_texts=(),
+        login_alerts=None,
+        specialty_options=("27055",),
     ):
         self.captcha = captcha
         self.rejection = rejection
         self.authenticated = authenticated
         self.field_values = {}
         self.log = []
-        self.url = "/inicio" if authenticated else "/eduscitasweb/"
+        self.url = (
+            OFFICIAL_URL + "inicio"
+            if authenticated
+            else OFFICIAL_URL
+        )
         self.availability_rows = availability_rows
+        self.availability_headers = (
+            ["Fecha", "Hora", "Consultorio", "Profesional"]
+            if availability_headers is None
+            else availability_headers
+        )
         self.authenticate_after_wait = authenticate_after_wait
         self.reject_after_waits = reject_after_waits
         self.wait_count = 0
         self.goto_error = goto_error
+        self.redirect_url = redirect_url
         self.availability_error = availability_error
+        self.page_texts = tuple(page_texts)
+        self.login_alerts = (
+            ["Credenciales incorrectas"]
+            if rejection and login_alerts is None
+            else ([] if login_alerts is None else list(login_alerts))
+        )
+        self.specialty_options = set(specialty_options)
 
     def goto(self, url):
         self.log.append(f"goto:{url}")
         if self.goto_error is not None:
             raise self.goto_error
+        if self.redirect_url is not None:
+            self.url = self.redirect_url
 
     def wait_for_timeout(self, milliseconds):
         self.log.append(f"wait:{milliseconds}")
         self.wait_count += 1
         if self.authenticate_after_wait:
             self.authenticated = True
-            self.url = "/inicio"
+            self.url = OFFICIAL_URL + "inicio"
         if self.reject_after_waits == self.wait_count:
             self.rejection = True
+            self.login_alerts = ["Credenciales incorrectas"]
+
+    def wait_for_function(self, expression):
+        del expression
+        self.log.append("wait:ajax-idle")
 
     def locator(self, selector):
+        if "alert" in selector or "message" in selector:
+            return FakeLocator(
+                self,
+                selector,
+                count=len(self.login_alerts),
+                texts=self.login_alerts,
+            )
         return FakeLocator(
             self,
             selector,
@@ -130,6 +187,7 @@ class FakePage:
         has_text = (
             (self.captcha and text.casefold() == "captcha")
             or (self.rejection and "credencial" in text.casefold())
+            or any(text.casefold() in value.casefold() for value in self.page_texts)
         )
         return FakeLocator(self, f"text:{text}", count=1 if has_text else 0)
 
@@ -138,7 +196,11 @@ class FakePage:
 
     def get_by_role(self, role, *, name):
         if role == "table" and name == "Disponibilidad" and self.availability_rows is not None:
-            return FakeAvailabilityTable(self, self.availability_rows)
+            return FakeAvailabilityTable(
+                self,
+                self.availability_headers,
+                self.availability_rows,
+            )
         return FakeLocator(self, f"{role}:{name}")
 
 
@@ -222,6 +284,33 @@ class LoginClassificationTests(unittest.TestCase):
             LoginOutcome.TRANSIENT_ERROR,
         )
 
+    def test_unrelated_page_text_does_not_count_as_a_login_rejection(self):
+        instructional_texts = (
+            "Revise sus credenciales antes de actualizar el perfil.",
+            "Una selección incorrecta puede cambiar la búsqueda.",
+            "El trámite rechazado seguirá visible en el historial.",
+        )
+        for text in instructional_texts:
+            with self.subTest(text=text):
+                report = classify_login_page(
+                    FakePage(authenticated=True, page_texts=(text,))
+                )
+                self.assertEqual(report.outcome, LoginOutcome.AUTHENTICATED)
+
+    def test_only_exact_scoped_login_alert_is_a_rejection(self):
+        exact = classify_login_page(
+            FakePage(login_alerts=["Credenciales incorrectas"])
+        )
+        instructional = classify_login_page(
+            FakePage(
+                authenticated=True,
+                login_alerts=["Revise sus credenciales antes de continuar"],
+            )
+        )
+
+        self.assertEqual(exact.outcome, LoginOutcome.REJECTED)
+        self.assertEqual(instructional.outcome, LoginOutcome.AUTHENTICATED)
+
     def test_authenticated_route_is_distinct_from_unknown_page(self):
         self.assertEqual(
             classify_login_page(FakePage(authenticated=True)).outcome,
@@ -229,6 +318,21 @@ class LoginClassificationTests(unittest.TestCase):
         )
         self.assertEqual(
             classify_login_page(FakePage()).outcome,
+            LoginOutcome.TRANSIENT_ERROR,
+        )
+
+    def test_foreign_or_insecure_route_is_never_authenticated(self):
+        foreign = FakePage(authenticated=True)
+        foreign.url = "https://example.invalid/inicio"
+        insecure = FakePage(authenticated=True)
+        insecure.url = "http://edus.ccss.sa.cr/inicio"
+
+        self.assertEqual(
+            classify_login_page(foreign).outcome,
+            LoginOutcome.TRANSIENT_ERROR,
+        )
+        self.assertEqual(
+            classify_login_page(insecure).outcome,
             LoginOutcome.TRANSIENT_ERROR,
         )
 
@@ -292,6 +396,20 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertEqual(page.field_values, {})
         self.assertFalse(any(event.startswith("click:") for event in page.log))
 
+    def test_login_rechecks_official_origin_before_filling_credentials(self):
+        page = FakePage()
+        launcher = FakeLauncher(FakePlaywright(FakeChromium(FakeBrowser(FakeContext(page)))))
+        session = PlaywrightBrowserFactory(
+            OFFICIAL_URL, playwright_loader=lambda: launcher
+        )()
+        page.url = "https://alternate.invalid/eduscitasweb/"
+
+        report = session.login(Credentials("123456789", "not-a-real-password"))
+
+        self.assertEqual(report.outcome, LoginOutcome.TRANSIENT_ERROR)
+        self.assertEqual(page.field_values, {})
+        self.assertFalse(any(event.startswith("click:") for event in page.log))
+
     def test_login_waits_for_a_sanitized_authenticated_route_after_submission(self):
         page = FakePage(authenticate_after_wait=True)
         launcher = FakeLauncher(FakePlaywright(FakeChromium(FakeBrowser(FakeContext(page)))))
@@ -321,6 +439,23 @@ class PlaywrightAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PlaywrightBrowserFactory("https://example.invalid/")
 
+    def test_factory_rejects_cross_origin_redirect_and_closes_resources(self):
+        page = FakePage(redirect_url="https://example.invalid/eduscitasweb/")
+        context = FakeContext(page)
+        browser = FakeBrowser(context)
+        playwright = FakePlaywright(FakeChromium(browser))
+        factory = PlaywrightBrowserFactory(
+            OFFICIAL_URL,
+            playwright_loader=lambda: FakeLauncher(playwright),
+        )
+
+        with self.assertRaises(TransientBrowserError):
+            factory()
+
+        self.assertTrue(context.closed)
+        self.assertTrue(browser.closed)
+        self.assertTrue(playwright.stopped)
+
     def test_read_slots_selects_only_odontology_and_parses_four_visible_cells(self):
         page = FakePage(
             authenticated=True,
@@ -345,6 +480,77 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertIn("select:label:Especialidad:27055", page.log)
         self.assertIn("wait:table:Disponibilidad:visible", page.log)
         self.assertFalse(any("reserve" in event.casefold() for event in page.log))
+
+    def test_read_slots_maps_six_column_table_by_normalized_headers(self):
+        page = FakePage(
+            authenticated=True,
+            availability_headers=[
+                "N°Cita",
+                " Fecha ",
+                "Hora",
+                "Consultorio",
+                "Funcionario",
+                "Acción",
+            ],
+            availability_rows=[
+                [
+                    "987654",
+                    "21/08/2026",
+                    "06:30",
+                    "Consultorio 4",
+                    "Dra. Solís",
+                    "Seleccionar",
+                ],
+            ],
+        )
+        launcher = FakeLauncher(FakePlaywright(FakeChromium(FakeBrowser(FakeContext(page)))))
+        session = PlaywrightBrowserFactory(
+            OFFICIAL_URL, playwright_loader=lambda: launcher
+        )()
+
+        slots = session.read_slots("27", "27055")
+
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0].date, "21/08/2026")
+        self.assertEqual(slots[0].time, "06:30")
+        self.assertEqual(slots[0].clinic, "Consultorio 4")
+        self.assertEqual(slots[0].professional, "Dra. Solís")
+        self.assertNotIn("987654", repr(slots[0]))
+        self.assertNotIn("Seleccionar", repr(slots[0]))
+        self.assertIn("wait:option:Especialidad:27055:attached", page.log)
+        self.assertIn("wait:ajax-idle", page.log)
+        self.assertIn("wait:tbody:Disponibilidad:attached", page.log)
+        option_wait = page.log.index("wait:option:Especialidad:27055:attached")
+        specialty_select = page.log.index("select:label:Especialidad:27055")
+        ajax_wait = page.log.index("wait:ajax-idle")
+        refreshed_wait = page.log.index("wait:tbody:Disponibilidad:attached")
+        self.assertLess(option_wait, specialty_select)
+        self.assertLess(specialty_select, ajax_wait)
+        self.assertLess(ajax_wait, refreshed_wait)
+        self.assertFalse(any(event.startswith("click:") for event in page.log))
+
+    def test_read_slots_returns_empty_for_edus_empty_table_row(self):
+        page = FakePage(
+            authenticated=True,
+            availability_headers=[
+                "N°Cita",
+                "Fecha",
+                "Hora",
+                "Consultorio",
+                "Profesional",
+                "Acción",
+            ],
+            availability_rows=[["No se encontraron cupos disponibles."]],
+        )
+        launcher = FakeLauncher(FakePlaywright(FakeChromium(FakeBrowser(FakeContext(page)))))
+        session = PlaywrightBrowserFactory(
+            OFFICIAL_URL, playwright_loader=lambda: launcher
+        )()
+
+        slots = session.read_slots("27", "27055")
+
+        self.assertEqual(slots, [])
+        self.assertFalse(any(event.startswith("click:") for event in page.log))
 
     def test_read_slots_rejects_any_non_odontology_selection(self):
         page = FakePage(authenticated=True, availability_rows=[])

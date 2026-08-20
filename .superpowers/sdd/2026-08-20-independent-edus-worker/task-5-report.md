@@ -6,9 +6,10 @@
   `WorkerStatus` values, `WorkerResult`, and one-pass `run_once()`.
 - Acquires one 30-minute `StateLock` lease before any browser interaction and
   releases it in `finally`. A busy lease exits before constructing a browser.
-- Treats persisted `auth_paused` as an absolute wall. The only notification
-  while the circuit is paused is the freshly triggered third-rejection notice,
-  sent only after a fresh lease renewal.
+- Treats persisted `auth_paused` with an acknowledged notice as an absolute
+  wall. A newly opened circuit leaves its pause notice pending; a later paused
+  pass may retry only that notice, and successful delivery is acknowledged by
+  a token-fenced state update.
 - Counts only an explicit `LoginOutcome.REJECTED` against the three-attempt
   circuit. CAPTCHA and transient/unknown browser outcomes do not consume an
   authentication attempt. Transient paths use the generic error circuit.
@@ -41,10 +42,11 @@ only fingerprints and monitor counters.
 
 ## Review Fixes (Round 1)
 
-- Authentication success now calls `record_success()` through a freshly
-  renewed, token-fenced state update before `read_slots()`. Consequently, a
-  later availability-read failure cannot preserve partial authentication
-  rejections and turn the next explicit rejection into a false circuit pause.
+- Authentication success now calls the dedicated `record_auth_success()`
+  transition through a freshly renewed, token-fenced state update before
+  `read_slots()`. It clears partial authentication rejections without clearing
+  `consecutive_errors`; only a completed no-slot or notified pass calls
+  `record_success()` and resets the generic-error circuit.
 - Added a fresh `renew()` before transient-error updates, rejected-login
   updates, authenticated-success updates, and zero-slot-success updates. Each
   renewal failure returns `LEASE_LOST` without performing the following state
@@ -64,3 +66,10 @@ only fingerprints and monitor counters.
   - Result: 21 tests passed.
 - Full command: `$env:PYTHONPATH='src'; python -m unittest discover -s tests -v`
   - Result: 87 tests passed.
+
+## Final review fix wave
+
+- Three authenticated read failures and three availability-sender failures now reach the third generic-error threshold instead of being reset at login.
+- The third rejection persists `auth_notice_sent: false`; sender failure or lease loss leaves it pending. A successful delivery is acknowledged only while the lease token remains current. A sent pause is then an absolute browser/availability/sender wall.
+- Every availability, pause, and generic-error notification carries the fixed `gilbertmg@gmail.com` recipient embedded by the production renderer.
+- Final focused command: `python -m unittest tests.test_worker tests.test_notifications -v` — 35 tests passed.

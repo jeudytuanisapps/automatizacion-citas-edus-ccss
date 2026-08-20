@@ -10,11 +10,11 @@
 
 ## Host email integration
 
-`run_once` accepts an `EmailSender` supplied by the host. This repository intentionally contains no SMTP, Gmail, recipient, or mail credential configuration. The host integration must send the already-rendered privacy-safe `Email` object and must not expose its delivery configuration to the worker.
+Every rendered `Email` carries the fixed recipient `gilbertmg@gmail.com`; there is no configurable-recipient setting. This repository intentionally contains no SMTP, Gmail, or mail credential configuration. The host integration must send the already-rendered privacy-safe `Email` object to that embedded recipient and must not expose its delivery credentials to the worker.
 
 Set `EDUS_EMAIL_SENDER` to the host-deployed, zero-argument factory path `package.module:factory`. The parser accepts only public Python identifiers in the dotted module path and factory name. The factory must return an object with a callable `send(Email)` method. It is the approved host adapter that may use the connected Gmail integration; do not replace it with a no-op sender or add mail credentials to the repository.
 
-The standalone command fails closed with `{"status": "configuration_error"}` when this setting is absent, malformed, unavailable, or invalid.
+The worker acquires the lease and checks the sent-notice pause wall before it resolves this host factory, so `busy` and already-notified `paused` passes do not execute host factory code. An active pass, including a pending pause-notice retry, fails closed with `{"status": "configuration_error"}` when this setting is absent, malformed, unavailable, or invalid.
 
 ## Windows Task Scheduler
 
@@ -41,7 +41,7 @@ Each invocation runs `python -m edus_monitor.worker --once` exactly once. The wo
 
 ## Authentication and CAPTCHA
 
-A confirmed rejection consumes one authentication attempt. Network and browser failures do not. After the third confirmed rejection, the worker records `auth_paused`, stops all browser and availability activity, and emits at most one sanitized reauthentication notification through the host sender.
+A confirmed rejection consumes one authentication attempt. Network and browser failures do not. After the third confirmed rejection, the worker records `auth_paused`, stops all browser and availability activity, and leaves the sanitized reauthentication notification pending until delivery is acknowledged under the current lease. A later paused pass may retry only that pending notice; once acknowledged, the pause is an absolute wall for browser, availability, and sender work. If lease ownership is lost after external delivery but before acknowledgement, the pending notice may be retried.
 
 When CAPTCHA is detected, **detect and stop this pass without exposing the challenge.** It consumes no authentication attempt and makes no browser action that advances the login flow.
 
