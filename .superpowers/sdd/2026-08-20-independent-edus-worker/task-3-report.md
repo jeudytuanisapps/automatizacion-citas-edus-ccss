@@ -17,3 +17,9 @@
 ## Concerns
 
 - The detector intentionally reports only coarse kind (`image`, `text`, or `unknown`) and never exposes challenge text, OCR output, screenshots, cookies, or answers.
+
+## Round 1 fix
+
+- Updated detection to require visible DOM markers when the page locator exposes `is_visible()`.
+- Added regression coverage for hidden selectors/text and case-insensitive visible `CAPTCHA` text.
+- Focused validation: 6 tests passed.
